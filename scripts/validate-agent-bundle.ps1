@@ -71,6 +71,10 @@ foreach ($package in $manifest.packages) {
         -not [bool]$agent[0].executable) {
         throw "Package must contain one executable testtools-agent: $id"
     }
+    if ($package.platform -eq 'android') {
+        $helper = @($package.files | Where-Object { $_.role -eq 'ethernet_settings' -and $_.path -eq 'ethernet-settings.jar' -and -not $_.executable })
+        if ($helper.Count -ne 1) { throw "Missing Android Ethernet configuration adapter: $id" }
+    }
     if ($runnerCount -ne 1) { throw "Package must contain one executable iperf3 Runner: $id" }
 }
 if ($seenIds.Count -ne 3) { throw 'Manifest is missing one or more required packages.' }

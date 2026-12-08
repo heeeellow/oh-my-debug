@@ -1,4 +1,8 @@
 #include "toolbox_workspace.h"
+#include "pwm_page.h"
+#include "wlan_page.h"
+#include "network_overview.h"
+#include <QtWidgets/QTabWidget>
 #include "application/toolbox/gpio_inventory.h"
 #include "application/agent/agent_connection_service.h"
 #include "core/toolbox/toolbox_contract.h"
@@ -80,12 +84,15 @@ ToolboxWorkspace::ToolboxWorkspace(QWidget* parent, std::shared_ptr<testtools::T
 {
     setObjectName("toolboxWorkspace");
     gpioPage_ = buildGpio(parent); networkPage_ = buildNetwork(parent);
+    pwm_=new PwmPage(parent,tasks_);
+    pwm_->apply=overview_->apply; pwm_->connectBoard=overview_->connectBoard;
+    pwm_->cancelTask=overview_->stopTask; pwm_->reviewTask=overview_->reviewTask;
     timer_ = new QTimer(this); timer_->setInterval(150); connect(timer_, &QTimer::timeout, this, &ToolboxWorkspace::poll);
     gpioMetadataTimer_ = new QTimer(this); gpioMetadataTimer_->setInterval(3000);
     connect(gpioMetadataTimer_, &QTimer::timeout, this, [this] { if (gpioVisible_ && session_.openConnection) refresh(true); });
     preferencesTimer_ = new QTimer(this); preferencesTimer_->setSingleShot(true); preferencesTimer_->setInterval(250);
     connect(preferencesTimer_, &QTimer::timeout, this, &ToolboxWorkspace::savePreferences);
-    for (auto* page : {gpioPage_, networkPage_}) {
+    for (auto* page : {gpioPage_, speedPage_}) {
         for (auto* spin : page->findChildren<QSpinBox*>()) { spin->setProperty("toolboxDefaultValue", spin->value()); connect(spin, &QSpinBox::valueChanged, this, [this] { if (!restoring_ && preferencesLoaded_) preferencesTimer_->start(); }); }
         for (auto* combo : page->findChildren<QComboBox*>()) { combo->setProperty("toolboxDefaultIndex", combo->currentIndex()); connect(combo, &QComboBox::currentIndexChanged, this, [this] {
             updateControls(); if (!restoring_ && preferencesLoaded_) preferencesTimer_->start();
@@ -100,18 +107,20 @@ ToolboxWorkspace::ToolboxWorkspace(QWidget* parent, std::shared_ptr<testtools::T
     loadPreferences(); updateControls();
 }
 ToolboxWorkspace::~ToolboxWorkspace() { service_->cancel(); tasks_.wait(); }
+QWidget* ToolboxWorkspace::pwmPage() const { return pwm_; }
 void ToolboxWorkspace::setTarget(const testtools::AdbDevice& device)
 {
     const bool changed = target_.serial != device.serial;
     if (changed && preferencesLoaded_) { preferencesTimer_->stop(); savePreferences(); }
     if (target_.serial != device.serial || device.state != "device") clearSession();
+    if (changed) { speedTarget_.clear(); speedAddress_.clear(); }
     target_ = device; if (changed) restoreParameters(); updateControls();
 }
 void ToolboxWorkspace::setSession(testtools::ToolboxSession session, std::vector<std::string> capabilities)
 {
     session_ = std::move(session); capabilities_ = std::move(capabilities); metadataLoaded_ = false;
     if (gpioVisible_ && session_.openConnection) gpioMetadataTimer_->start();
-    if (gpioVisible_ || networkVisible_) refresh(); updateControls();
+    if (gpioVisible_ || (networkVisible_ && networkTabs_->currentWidget() == speedPage_)) refresh(); updateControls();
 }
 void ToolboxWorkspace::clearSession()
 {
@@ -120,11 +129,13 @@ void ToolboxWorkspace::clearSession()
     selectedPin_ = JsonValue::object(); gpio_ = JsonValue::object(); boardGpio_ = JsonValue::object(); boardNetwork_ = JsonValue::object(); hostNetwork_ = JsonValue::object();
     metadataError_.clear(); runnerAvailable_ = false; populate(); updateControls();
 }
-void ToolboxWorkspace::setVisible(bool gpio, bool network)
+void ToolboxWorkspace::setVisible(bool gpio, bool network, bool pwm)
 {
     gpioVisible_ = gpio; networkVisible_ = network;
+    pwm_->setActive(pwm); wlan_->setActive(network && networkTabs_->currentWidget()==wlan_);
+    overview_->setActive(network && networkTabs_->currentIndex() == 0);
     if (gpio && session_.openConnection && !closing_) gpioMetadataTimer_->start(); else gpioMetadataTimer_->stop();
-    if ((gpio || network) && !metadataLoaded_ && !session_.serial.empty()) refresh();
+    if ((gpio || (network && networkTabs_->currentWidget() == speedPage_)) && !metadataLoaded_ && !session_.serial.empty()) refresh();
 }
 void ToolboxWorkspace::refresh(bool gpioOnly)
 {
@@ -142,6 +153,11 @@ void ToolboxWorkspace::refresh(bool gpioOnly)
             connection = session.openConnection(error); if (!connection) throw std::runtime_error(error);
             const auto info = testtools::toolboxRpc(*connection, "toolbox.info", JsonValue::object());
             runner = jsonBoolean(info, "runner_available");
+            if (!gpioOnly) {
+                try { network = testtools::toolboxRpc(*connection, "network.interface.list", JsonValue::object()); }
+                catch (const std::exception& e) { error = e.what(); }
+                if (host) { local = host->interfaces(); std::string hostError; runner = host->available(hostError) && runner; if (!hostError.empty()) error = hostError; }
+            }
             JsonValue::Array all; std::int64_t cursor = 0;
             do {
                 auto page = testtools::toolboxRpc(*connection, "gpio.chip.list", JsonValue::object({{"cursor", JsonValue::integer(cursor)}, {"limit", JsonValue::integer(128)}}));
@@ -162,10 +178,7 @@ void ToolboxWorkspace::refresh(bool gpioOnly)
                         throw std::runtime_error("GPIO 控制接口列表格式不匹配");
                 } catch (const std::exception& e) { boardGpio = JsonValue::object({{"unavailable", JsonValue::string(e.what())}}); }
             } else boardGpio = JsonValue::object({{"unavailable", JsonValue::string("当前服务未提供扩展 GPIO 控制接口")}});
-            if (!gpioOnly) {
-                network = testtools::toolboxRpc(*connection, "network.interface.list", JsonValue::object());
-                if (host) { local = host->interfaces(); std::string hostError; runner = host->available(hostError) && runner; if (!hostError.empty()) error = hostError; }
-            }
+
         } catch (const std::exception& exception) { error = exception.what(); }
         if (connection) connection->close();
         if (!guard) return;
@@ -251,6 +264,7 @@ void ToolboxWorkspace::populate()
                 const auto candidate = decode(combo->itemData(i));
                 if (jsonBoolean(candidate, "up") && testtools::validIpv4(jsonString(candidate, "selected_ip"))) { combo->setCurrentIndex(i); return; }
             }
+            if (combo->count()) combo->setCurrentIndex(0);
             return;
         }
         int sameInterface = -1;
@@ -266,6 +280,7 @@ void ToolboxWorkspace::populate()
     restore(boardInterface_, previousBoard, preference.find("board_selection"));
     pins_->verticalScrollBar()->setValue(scrollPosition);
     selectPin();
+    applySpeedSelection();
 }
 void ToolboxWorkspace::calculatePin()
 {
@@ -289,6 +304,17 @@ void ToolboxWorkspace::calculatePin()
         }
     }
     pinConversion_->setText(result + QStringLiteral("；以上为 Rockchip 算术编号，当前设备映射未确认。"));
+}
+void ToolboxWorkspace::applySpeedSelection()
+{
+    if (speedTarget_.empty()) return;
+    for (int i=0;i<boardInterface_->count();++i) {
+        auto item=decode(boardInterface_->itemData(i).toString());
+        if (jsonString(item,"id")==speedTarget_ && jsonString(item,"selected_ip")==speedAddress_) {
+            boardInterface_->setCurrentIndex(i); speedTarget_.clear(); speedAddress_.clear(); return;
+        }
+    }
+    boardInterface_->setCurrentIndex(-1); // An address that disappeared must not silently pick a different port.
 }
 void ToolboxWorkspace::selectPin()
 {
@@ -315,6 +341,10 @@ void ToolboxWorkspace::updateControls()
         std::find(capabilities_.begin(), capabilities_.end(), "toolbox.v1") != capabilities_.end();
     const bool busy = state.active || state.remotePending || metadataBusy_;
     const bool blocked = conflict && conflict(target_.serial);
+    pwm_->setContext(target_,session_,capabilities_); pwm_->setTask(state,closing_ || blocked);
+    wlan_->setContext(target_,session_,capabilities_); wlan_->setTask(state,closing_ || blocked);
+    overview_->setContext(target_, session_, capabilities_);
+    overview_->setTaskState(state, closing_ || blocked);
     const bool persistent = jsonBoolean(selectedPin_, "output_persistent");
     const bool pin = ready && !busy && !blocked;
     const auto* favorites = devicePreferences(preferences_, target_.serial).find("favorites");
@@ -339,9 +369,9 @@ void ToolboxWorkspace::updateControls()
     gpioStop_->setEnabled(state.active && gpioTask && !state.cancelling);
     gpioStop_->setText(state.capability.rfind("gpio.board.", 0) == 0 ? QStringLiteral("停止操作") : QStringLiteral("停止 / 释放引脚"));
     extend_->setVisible(!persistent || (state.active && state.capability == "gpio.pin.write"));
-    networkStop_->setEnabled(state.active && !gpioTask && !state.cancelling);
+    networkStop_->setEnabled(state.active && state.capability == "network.iperf3.server" && !state.cancelling);
     extend_->setEnabled(state.active && state.capability == "gpio.pin.write" && !state.cancelling && state.serial == target_.serial);
-    gpioReconcile_->setVisible(state.remotePending && gpioTask); networkReconcile_->setVisible(state.remotePending && !gpioTask);
+    gpioReconcile_->setVisible(state.remotePending && gpioTask); networkReconcile_->setVisible(state.remotePending && state.capability == "network.iperf3.server");
     gpioReconcile_->setEnabled(ready && state.serial == target_.serial); networkReconcile_->setEnabled(ready && state.serial == target_.serial);
     gpioExport_->setEnabled(gpioReport_.find("state") != nullptr); networkExport_->setEnabled(networkReport_.find("state") != nullptr);
     const auto pc = decode(pcInterface_->currentData()), boardOption = decode(boardInterface_->currentData());
@@ -352,7 +382,9 @@ void ToolboxWorkspace::updateControls()
     const bool udp = protocol_->currentData().toString() == "udp";
     parallel_->setEnabled(!state.active && !udp); udpRate_->setEnabled(!state.active && udp);
     for (QWidget* control : std::initializer_list<QWidget*>{level_, drive_, idleLevel_, pulseLevel_, edge_, pulseWidth_, monitorSeconds_,
-                            pcInterface_, boardInterface_, direction_, protocol_, duration_, port_}) control->setEnabled(!state.active && !closing_ && preferencesLoaded_);
+                            direction_, protocol_, duration_, port_}) control->setEnabled(!state.active && !closing_ && preferencesLoaded_);
+    for (auto* combo : {pcInterface_, boardInterface_})
+        combo->setEnabled(ready && !busy && preferencesLoaded_ && combo->count() > 0);
     QString status;
     if (!ready) status = session_.openConnection ? QStringLiteral("当前板端服务尚未提供工具箱能力，请连接新版服务") : QStringLiteral("连接板端服务后查看引脚");
     else if (metadataBusy_) status = QStringLiteral("正在读取引脚与网口信息…");
@@ -435,10 +467,35 @@ void ToolboxWorkspace::poll()
 {
     tasks_.reapFinished(); const auto state = service_->snapshot();
     const bool gpio = state.capability.rfind("gpio.", 0) == 0;
-    if (state.id) {
+    if (state.capability.rfind("wlan.",0)==0 || state.capability=="pwm.output") {
+        if (state.id!=renderedId_ || state.state!=renderedState_ || state.active) {
+            if (state.capability=="pwm.output") pwm_->outcome(state); else wlan_->outcome(state);
+            if (state.id!=renderedId_ || state.state!=renderedState_) {
+                if (!state.active) emit activityChanged(text(state.detail.empty()?state.message:state.detail));
+                renderedId_=state.id; renderedState_=state.state; emit taskChanged();
+            }
+        }
+    } else if (state.capability == "network.ipv4.configure") {
+        if (state.id != renderedId_ || state.state != renderedState_) {
+            overview_->showOutcome(state);
+            if (!state.active) {
+                if (state.serial == session_.serial) { metadataLoaded_ = false; if (networkVisible_ && networkTabs_->currentWidget() == speedPage_) refresh(); }
+                emit activityChanged(text(state.detail.empty() ? state.message : state.detail));
+            }
+            renderedId_ = state.id; renderedState_ = state.state;
+            emit taskChanged();
+        }
+    } else if (state.id) {
         auto* result = gpio ? gpioResult_ : networkResult_; auto* details = gpio ? gpioDetails_ : networkDetails_;
         QString message = text(state.message);
-        if (state.serial != target_.serial) message.prepend(QStringLiteral("设备 %1：").arg(text(state.serial)));
+        QString object;
+        if (const auto* args = state.report.find("arguments")) {
+            object = text(jsonString(*args, "interface", jsonString(*args, "endpoint_id", jsonString(*args, "chip"))));
+            if (args->find("offset")) object += QStringLiteral(" / %1").arg(jsonInteger(*args, "offset"));
+        }
+        const auto finished = jsonInteger(state.report, "finished_unix_ms");
+        const auto when = finished ? QDateTime::fromMSecsSinceEpoch(finished).toString("HH:mm:ss") : QString();
+        message.prepend(QStringLiteral("设备 %1 · %2 · #%3 %4\n").arg(text(state.serial), object).arg(state.id).arg(when));
         if (state.active && gpio) {
             const auto* data = state.progress.find("data");
             if (data && data->find("physical_level")) message += QStringLiteral(" · 当前读回 %1").arg(jsonInteger(*data, "physical_level"));
@@ -501,7 +558,7 @@ bool ToolboxWorkspace::busyForDevice(const std::string& serial) const { const au
 testtools::ToolboxSnapshot ToolboxWorkspace::snapshot() const { return service_->snapshot(); }
 void ToolboxWorkspace::shutdown()
 {
-    if (closing_) return; closing_ = true; gpioMetadataTimer_->stop(); preferencesTimer_->stop(); savePreferences(); service_->cancel(); timer_->start(); updateControls();
+    if (closing_) return; closing_ = true; overview_->setActive(false); gpioMetadataTimer_->stop(); preferencesTimer_->stop(); savePreferences(); service_->cancel(); timer_->start(); updateControls();
 }
 void ToolboxWorkspace::reconcile()
 {
@@ -577,7 +634,7 @@ void ToolboxWorkspace::restoreParameters()
     const auto& device = devicePreferences(preferences_, target_.serial);
     const auto* values = device.find("parameters");
     {
-        for (auto* page : {gpioPage_, networkPage_}) {
+        for (auto* page : {gpioPage_, speedPage_}) {
             for (auto* spin : page->findChildren<QSpinBox*>()) {
                 const auto* value = values && values->isObject() ? values->find(bytes(spin->objectName())) : nullptr;
                 spin->setValue(value && value->isInt64() && value->int64Value() >= spin->minimum() && value->int64Value() <= spin->maximum() ?
@@ -598,7 +655,7 @@ void ToolboxWorkspace::savePreferences()
     if (!preferencesLoaded_ || target_.serial.empty()) return;
     auto& device = devicePreferences(preferences_, target_.serial);
     JsonValue::Object parameters;
-    for (auto* page : {gpioPage_, networkPage_}) {
+    for (auto* page : {gpioPage_, speedPage_}) {
         for (auto* spin : page->findChildren<QSpinBox*>()) parameters[bytes(spin->objectName())] = JsonValue::integer(spin->value());
         for (auto* combo : page->findChildren<QComboBox*>()) if (combo != pcInterface_ && combo != boardInterface_) parameters[bytes(combo->objectName())] = JsonValue::integer(combo->currentIndex());
     }

@@ -1,4 +1,9 @@
 #include "toolbox_workspace.h"
+#include "wlan_page.h"
+#include "network_overview.h"
+#include <QtWidgets/QTabWidget>
+#include <QtWidgets/QTabBar>
+#include <QtCore/QTimer>
 #include "core/toolbox/toolbox_contract.h"
 #include <QtCore/QRegularExpression>
 #include "ui/widgets/toolbox_plot.h"
@@ -145,7 +150,30 @@ QWidget* ToolboxWorkspace::buildGpio(QWidget* parent)
 }
 QWidget* ToolboxWorkspace::buildNetwork(QWidget* parent)
 {
-    auto* page = new QWidget(parent); page->setObjectName("networkToolPage");
+    networkTabs_ = new QTabWidget(parent); networkTabs_->setObjectName("networkToolTabs");
+    networkTabs_->tabBar()->setObjectName("networkToolNavigation");
+    overview_ = new NetworkOverview(networkTabs_, tasks_, service_->host());
+    overview_->connectBoard = [this] { emit connectRequested(); };
+    overview_->stopTask = [this](std::uint64_t id) { cancelTask(id); };
+    overview_->reviewTask = [this] { reconcile(); };
+    overview_->apply = [this](testtools::ToolboxRequest r,std::string& e) { return startBoardTask(std::move(r),e); };
+    networkTabs_->addTab(overview_, QStringLiteral("网口与路由"));
+    wlan_=new WlanPage(networkTabs_,tasks_);
+    wlan_->apply=overview_->apply; wlan_->connectBoard=overview_->connectBoard;
+    wlan_->cancelTask=overview_->stopTask; wlan_->reviewTask=overview_->reviewTask;
+    networkTabs_->addTab(wlan_,QStringLiteral("WLAN"));
+    overview_->manageWlan=[this](QString iface) { networkTabs_->setCurrentWidget(wlan_); wlan_->chooseInterface(iface); };
+    overview_->testWired=[this](QString iface, QString ip) {
+        speedTarget_=iface.toStdString(); speedAddress_=ip.toStdString();
+        networkTabs_->setCurrentWidget(speedPage_); applySpeedSelection(); updateControls();
+    };
+    auto* page = new QWidget(networkTabs_); speedPage_ = page; page->setObjectName("networkToolPage");
+    networkTabs_->addTab(page, QStringLiteral("有线测速"));
+    connect(networkTabs_, &QTabWidget::currentChanged, this, [this](int index) {
+        overview_->setActive(networkVisible_ && index == 0);
+        wlan_->setActive(networkVisible_ && networkTabs_->currentWidget()==wlan_);
+        if (networkVisible_ && networkTabs_->currentWidget()==speedPage_ && !metadataLoaded_) refresh();
+    });
     auto* root = new QVBoxLayout(page); root->setContentsMargins(0, 0, 0, 0); root->setSpacing(12);
     auto* bar = new QHBoxLayout;
     networkStatus_ = label(page, "networkToolStatus"); networkStatus_->setText(QStringLiteral("连接板端服务后选择两端网口")); bar->addWidget(networkStatus_, 1);
@@ -158,6 +186,12 @@ QWidget* ToolboxWorkspace::buildNetwork(QWidget* parent)
     parameterLayout->setSizeConstraint(QLayout::SetMinAndMaxSize);
     pcInterface_ = new QComboBox(parameters); pcInterface_->setObjectName("networkPcInterface"); pcInterface_->setMinimumContentsLength(16);
     boardInterface_ = new QComboBox(parameters); boardInterface_->setObjectName("networkBoardInterface");
+    connect(boardInterface_, QOverload<int>::of(&QComboBox::activated), this, [this] {
+        speedTarget_.clear();
+        speedAddress_.clear();
+    });
+    pcInterface_->setPlaceholderText(QStringLiteral("连接服务后选择电脑网卡"));
+    boardInterface_->setPlaceholderText(QStringLiteral("连接服务后选择板端网口"));
     direction_ = new QComboBox(parameters); direction_->setObjectName("networkDirection");
     direction_->addItem(QStringLiteral("依次测试两个方向"), 2); direction_->addItem(QStringLiteral("电脑发送 → 板卡"), 0); direction_->addItem(QStringLiteral("板卡发送 → 电脑"), 1);
     duration_ = spin(parameters, 1, 60, 10, "networkDuration", QStringLiteral(" 秒"));
@@ -211,5 +245,15 @@ QWidget* ToolboxWorkspace::buildNetwork(QWidget* parent)
     connect(networkStop_, &QPushButton::clicked, this, [this] { cancelTask(service_->snapshot().id); });
     connect(networkReconcile_, &QPushButton::clicked, this, &ToolboxWorkspace::reconcile);
     connect(networkExport_, &QPushButton::clicked, this, [this] { saveReport(true); });
-    detailsRow(root, page, networkDetails_); return page;
+    detailsRow(root, page, networkDetails_); return networkTabs_;
+}
+
+bool ToolboxWorkspace::startBoardTask(testtools::ToolboxRequest request, std::string& error)
+{
+    if (session_.serial != request.session.serial || session_.generation != request.session.generation) {
+        error = "设备连接已变化，请重新读取网口"; return false;
+    }
+    if (!service_->prepare(std::move(request), conflict && conflict(session_.serial), error)) return false;
+    tasks_.start([service = service_] { service->executePrepared(); });
+    timer_->start(); updateControls(); emit taskChanged(); return true;
 }

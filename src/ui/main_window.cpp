@@ -124,7 +124,7 @@ MainWindow::MainWindow(QWidget* parent,
         deviceCombo_->addItem(QStringLiteral("未连接开发板"));
         deviceCombo_->setEnabled(false);
     } else {
-        refreshDevices();
+        startDeviceScan(true);
         deviceRefreshTimer_ = new QTimer(this);
         deviceRefreshTimer_->setInterval(2500);
         deviceRefreshTimer_->setTimerType(Qt::CoarseTimer);
@@ -262,6 +262,8 @@ bool MainWindow::navigateTo(const QString& pageName)
         showPage(MirrorPage);
     } else if (normalized == QStringLiteral("gpio") || normalized == QStringLiteral("toolbox")) {
         showPage(GpioPage);
+    } else if (normalized == QStringLiteral("pwm")) {
+        showPage(PwmPage);
     } else if (normalized == QStringLiteral("network")) {
         showPage(NetworkPage);
     } else {
@@ -308,7 +310,8 @@ void MainWindow::buildUi()
     pages_->addWidget(buildSerialPage(true));
     toolbox_ = new ToolboxWorkspace(this);
     pages_->addWidget(wrapAdbPage(QStringLiteral("GPIO 调试"), toolbox_->gpioPage()));
-    pages_->addWidget(wrapAdbPage(QStringLiteral("网络测速"), toolbox_->networkPage()));
+    pages_->addWidget(wrapAdbPage(QStringLiteral("网络工具"), toolbox_->networkPage()));
+    pages_->addWidget(wrapAdbPage(QStringLiteral("PWM 调试"), toolbox_->pwmPage()));
     connect(toolbox_, &ToolboxWorkspace::activityChanged, this, &MainWindow::setActivity);
     connect(toolbox_, &ToolboxWorkspace::connectRequested, this, &MainWindow::deploySelectedAgent);
     connect(toolbox_, &ToolboxWorkspace::taskChanged, this, [this] { updateTasks(); updateAgentControls(); });
@@ -486,7 +489,8 @@ QWidget* MainWindow::buildNavigation()
     toolboxChildren_ = new QWidget(rail); toolboxChildren_->setObjectName("toolboxNavigationChildren");
     auto* toolboxPages = new QVBoxLayout(toolboxChildren_); toolboxPages->setContentsMargins(18, 0, 0, 2); toolboxPages->setSpacing(4);
     toolboxPages->addWidget(addNavigationButton(QStringLiteral("GPIO 调试"), GpioPage));
-    toolboxPages->addWidget(addNavigationButton(QStringLiteral("网络测速"), NetworkPage));
+    toolboxPages->addWidget(addNavigationButton(QStringLiteral("PWM 调试"), PwmPage));
+    toolboxPages->addWidget(addNavigationButton(QStringLiteral("网络工具"), NetworkPage));
     layout->addWidget(toolboxChildren_); setToolboxExpanded(false);
     connect(toolboxGroupButton_, &QPushButton::clicked, this, [this] { showPage(lastToolboxPage_); });
     connect(toolboxExpandButton_, &QToolButton::clicked, this, [this] { setToolboxExpanded(toolboxChildren_->isHidden()); });
@@ -533,30 +537,37 @@ QWidget* MainWindow::buildFileTransferPage()
 
 namespace {
 class RemoteColumns final : public QWidget {
-    QBoxLayout* columns_;
+    QGridLayout* grid_;
+    QWidget *first_, *second_, *third_;
+    void arrange(bool wide) {
+        const int count = wide ? 2 : 1;
+        if (property("columnCount").toInt() == count) return;
+        grid_->removeWidget(first_); grid_->removeWidget(second_);
+        if (third_) grid_->removeWidget(third_);
+        grid_->addWidget(first_, 0, 0, Qt::AlignTop);
+        grid_->addWidget(second_, wide ? 0 : 1, wide ? 1 : 0, wide && third_ ? 2 : 1, 1, Qt::AlignTop);
+        if (third_) grid_->addWidget(third_, wide ? 1 : 2, 0, Qt::AlignTop);
+        grid_->setColumnStretch(0, 1); grid_->setColumnStretch(1, wide ? 1 : 0);
+        setProperty("columnCount", count);
+    }
   public:
-    RemoteColumns(QWidget* left, QWidget* right, QWidget* parent) : QWidget(parent)
+    RemoteColumns(QWidget* left, QWidget* right, QWidget* parent, QWidget* below = nullptr)
+        : QWidget(parent), grid_(new QGridLayout(this)), first_(left), second_(right), third_(below)
     {
         setObjectName("remoteDebugColumns");
-        columns_ = new QBoxLayout(QBoxLayout::LeftToRight,this);
-        columns_->setContentsMargins(0,0,0,0); columns_->setSpacing(16);
-        columns_->addWidget(left,1); columns_->addWidget(right,1);
-        columns_->setAlignment(left,Qt::AlignTop); columns_->setAlignment(right,Qt::AlignTop);
-        columns_->setSizeConstraint(QLayout::SetMinimumSize);
+        grid_->setContentsMargins(0,0,0,0); grid_->setSpacing(12);
+        grid_->setSizeConstraint(QLayout::SetMinimumSize); grid_->setAlignment(Qt::AlignTop);
+        arrange(true);
     }
-    void resizeEvent(QResizeEvent* event) override
-    {
-        columns_->setDirection(width()>=980 ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
-        setProperty("columnCount", width()>=980 ? 2 : 1);
+    void resizeEvent(QResizeEvent* event) override {
+        arrange(width() >= 980);
         QWidget::resizeEvent(event);
     }
 };
 }
 QWidget* MainWindow::buildMirrorPage()
 {
-    auto* left = new QWidget(this);
-    auto* layout = new QVBoxLayout(left); layout->setContentsMargins(0,0,0,0); layout->setSpacing(12);
-    auto* shell = new QFrame(left); shell->setObjectName(QStringLiteral("featureCard"));
+    auto* shell = new QFrame(this); shell->setObjectName(QStringLiteral("featureCard"));
     auto* shellLayout = new QVBoxLayout(shell); shellLayout->setContentsMargins(16,14,16,14); shellLayout->setSpacing(10);
     auto* shellTitle = new QLabel(QStringLiteral("ADB Shell"),shell); shellTitle->setObjectName(QStringLiteral("sectionLabel"));
     shellLayout->addWidget(shellTitle);
@@ -576,13 +587,11 @@ QWidget* MainWindow::buildMirrorPage()
     adbShellIdentity_->setWordWrap(true);
     adbShellIdentity_->setTextFormat(Qt::PlainText);
     shellLayout->addWidget(adbShellIdentity_);
-    layout->addWidget(shell);
-    maintenancePanel_ = new DeviceMaintenancePanel(left,maintenanceService_);
+    maintenancePanel_ = new DeviceMaintenancePanel(this,maintenanceService_);
     maintenancePanel_->conflicts = [this](const testtools::AdbDevice& device){return maintenanceConflicts(device);};
     connect(maintenancePanel_,&DeviceMaintenancePanel::activityChanged,this,&MainWindow::setActivity);
     connect(maintenancePanel_,&DeviceMaintenancePanel::taskChanged,this,&MainWindow::updateMaintenanceState);
     connect(maintenancePanel_,&DeviceMaintenancePanel::shutdownFinished,this,[this]{maintenanceShutdownComplete_=true;});
-    layout->addWidget(maintenancePanel_); layout->addStretch();
     auto* right = new QFrame(this); right->setObjectName(QStringLiteral("featureCard"));
     auto* mirrorLayout = new QVBoxLayout(right); mirrorLayout->setContentsMargins(16,14,16,14); mirrorLayout->setSpacing(10);
     auto* mirrorTitle = new QLabel(QStringLiteral("Android 投屏"),right); mirrorTitle->setObjectName(QStringLiteral("sectionLabel")); mirrorLayout->addWidget(mirrorTitle);
@@ -593,7 +602,7 @@ QWidget* MainWindow::buildMirrorPage()
     scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setStyleSheet(QStringLiteral("QScrollArea#remoteDebugScroll { background: transparent; }"));
     scroll->viewport()->setAutoFillBackground(false);
-    scroll->setWidget(new RemoteColumns(left,right,scroll));
+    scroll->setWidget(new RemoteColumns(shell,right,scroll,maintenancePanel_));
     scroll->widget()->setAutoFillBackground(false);
     return wrapAdbPage(QStringLiteral("远程调试"),scroll);
 }
@@ -966,12 +975,14 @@ void MainWindow::connectSelectedAgent(bool allowDeploy)
                 if (guard->toolbox_) {
                     testtools::ToolboxSession toolSession;
                     toolSession.serial = guard->agentAdbSerial_; toolSession.generation = generation;
-                    toolSession.openConnection = [port = guard->agentForwardPort_](std::string& error) -> std::shared_ptr<testtools::IAgentConnection> {
-                        auto client = testtools::AgentConnectionService::createClient();
+                    auto openToolConnection = [port = guard->agentForwardPort_](std::chrono::seconds timeout, std::string& error) -> std::shared_ptr<testtools::IAgentConnection> {
+                        auto client = testtools::AgentConnectionService::createClient(timeout);
                         if (!client->connect("127.0.0.1", port, error) ||
                             !testtools::probeAgentService(*client, testtools::AdbAgentDeployment::RequiredAgentVersion, error)) { client->close(); return {}; }
                         return client;
                     };
+                    toolSession.openConnection = [openToolConnection](std::string& error) { return openToolConnection(std::chrono::seconds(5), error); };
+                    toolSession.openInventoryConnection = [openToolConnection](std::string& error) { return openToolConnection(std::chrono::seconds(20), error); };
                     guard->toolbox_->setSession(std::move(toolSession), snapshot.capabilityIds);
                 }
                 guard->agentSummary_ = QStringLiteral("已就绪");
@@ -1404,8 +1415,13 @@ void MainWindow::updateAdbTerminalControls()
 void MainWindow::startDeviceScan(bool automatic)
 {
     if (qEnvironmentVariableIsSet("TESTTOOLS_OFFLINE")) return;
-    if (shuttingDown_ || closeRequested_ || maintenanceBlocking_ || scanning_ || agentConnecting_ ||
+    if (shuttingDown_ || closeRequested_ || maintenanceBlocking_ || agentConnecting_ ||
         (automatic && deviceCombo_->view()->isVisible())) {
+        return;
+    }
+    if (scanning_) {
+        if (!automatic) automaticScan_ = false;
+        updateDeviceControls();
         return;
     }
     scanning_ = true;
@@ -1418,14 +1434,14 @@ void MainWindow::startDeviceScan(bool automatic)
         updateDeviceControls();
 
     QPointer<MainWindow> guard(this);
-    scanTasks_.start([guard, automatic] {
+    scanTasks_.start([guard] {
         testtools::DeviceDiscovery discovery;
         auto result = discovery.scanAdbDevices();
         QMetaObject::invokeMethod(
             guard,
-            [guard, result = std::move(result), automatic]() mutable {
+            [guard, result = std::move(result)]() mutable {
                 if (guard && !guard->shuttingDown_) {
-                    guard->applyDeviceScan(std::move(result), automatic);
+                    guard->applyDeviceScan(std::move(result), guard->automaticScan_);
                 }
             },
             Qt::QueuedConnection);
@@ -1522,8 +1538,7 @@ void MainWindow::applyDeviceScan(testtools::DeviceScanResult result, bool automa
         setAdbStatus(QStringLiteral("设备 · 待授权"), StatusTone::Warning);
         setActivity(QStringLiteral("已发现设备，请在设备端确认授权"));
     } else {
-        if (automatic && restoreIndex < 0 &&
-            (deviceSelectionEstablished_ || onlineCount != 1)) {
+        if (restoreIndex < 0 && (onlineCount != 1 || (automatic && deviceSelectionEstablished_))) {
             deviceCombo_->insertItem(0, previousSerial.isEmpty()
                                             ? QStringLiteral("请选择设备")
                                             : QStringLiteral("原设备已断开，请重新选择"));
@@ -1610,8 +1625,8 @@ void MainWindow::showPage(int pageIndex)
         return;
     }
     pages_->setCurrentIndex(pageIndex);
-    if (toolbox_) toolbox_->setVisible(pageIndex == GpioPage, pageIndex == NetworkPage);
-    if (pageIndex == GpioPage || pageIndex == NetworkPage) { lastToolboxPage_ = pageIndex; setToolboxExpanded(true); }
+    if (toolbox_) toolbox_->setVisible(pageIndex == GpioPage, pageIndex == NetworkPage, pageIndex == PwmPage);
+    if (pageIndex == GpioPage || pageIndex == NetworkPage || pageIndex == PwmPage) { lastToolboxPage_ = pageIndex; setToolboxExpanded(true); }
     if (boardInfoPanel_)
         boardInfoPanel_->setDashboardVisible(pageIndex == DeviceInfoPage);
     if (pageIndex == FileTransferPage || pageIndex == MirrorPage) {
@@ -1640,7 +1655,7 @@ void MainWindow::updateNavigation()
                                    pages_->currentIndex() == TerminalPage);
     adbGroupButton_->setChecked(pages_->currentIndex() == FileTransferPage ||
                                 pages_->currentIndex() == MirrorPage);
-    toolboxGroupButton_->setChecked(pages_->currentIndex() == GpioPage || pages_->currentIndex() == NetworkPage);
+    toolboxGroupButton_->setChecked(pages_->currentIndex() == GpioPage || pages_->currentIndex() == NetworkPage || pages_->currentIndex() == PwmPage);
     for (auto* row : {serialGroupRow_, adbGroupRow_, toolboxGroupRow_}) {
         const bool active = row == serialGroupRow_ ? serialGroupButton_->isChecked() :
             row == adbGroupRow_ ? adbGroupButton_->isChecked() : toolboxGroupButton_->isChecked();
@@ -1703,79 +1718,70 @@ void MainWindow::updateTasks(bool rebuildMenu)
     if (!taskButton_ || shuttingDown_) return;
     int count = 0;
     QStringList descriptions;
-    if (rebuildMenu) taskMenu_->clear();
+    const bool updateMenu = rebuildMenu || taskMenu_->isVisible();
+    auto oldActions = updateMenu ? taskMenu_->actions() : QList<QAction*>{};
+    auto add = [&](QString key, const QString& title, const QString& command, bool enabled, auto stop) {
+        ++count;
+        descriptions.push_back(title);
+        if (!updateMenu) return;
+        QAction* action = nullptr;
+        for (auto* candidate : std::as_const(oldActions)) {
+            if (candidate->data().toString() == key) { action = candidate; break; }
+        }
+        if (action) oldActions.removeOne(action);
+        else {
+            action = taskMenu_->addAction(QString());
+            action->setData(key);
+            connect(action, &QAction::triggered, this, [this, stop] { stop(); updateTasks(); });
+        }
+        action->setText(title + QStringLiteral("  ·  ") + command);
+        action->setEnabled(enabled);
+    };
     for (auto* workspace : {static_cast<SerialEndpointWorkspace*>(serialWorkspace_),
                             static_cast<SerialEndpointWorkspace*>(terminalWorkspace_)}) if (workspace) {
         for (const auto& task : workspace->activeTasks()) {
-            ++count; descriptions.push_back(task.title);
-            if (rebuildMenu) {
-                const QString verb = task.kind == SerialEndpointWorkspace::BackgroundTask::Kind::Recording ? QStringLiteral("停止录制")
-                    : task.kind == SerialEndpointWorkspace::BackgroundTask::Kind::ScheduledSend ? QStringLiteral("停止计划发送") : QStringLiteral("停止压测");
-                auto* action = taskMenu_->addAction(task.title + QStringLiteral("  ·  ") + (task.stoppable ? verb : QStringLiteral("等待保存")));
-                action->setEnabled(task.stoppable);
-                connect(action, &QAction::triggered, this, [this, workspace, task] { workspace->stopTask(task); updateTasks(); });
-            }
+            const QString verb = task.kind == SerialEndpointWorkspace::BackgroundTask::Kind::Recording ? QStringLiteral("停止录制")
+                : task.kind == SerialEndpointWorkspace::BackgroundTask::Kind::ScheduledSend ? QStringLiteral("停止计划发送") : QStringLiteral("停止压测");
+            const auto key = QStringLiteral("serial/%1/%2/%3/%4").arg(workspace == serialWorkspace_)
+                .arg(task.channel).arg(static_cast<int>(task.kind)).arg(task.token);
+            add(key, task.title, task.stoppable ? verb : QStringLiteral("等待保存"), task.stoppable,
+                [workspace, task] { workspace->stopTask(task); });
         }
     }
     if (fileWorkspace_) {
         const auto state = fileWorkspace_->transferSnapshot();
         if (state.active) {
-            ++count;
             const bool transfer = state.operation == testtools::FileOperation::Transfer;
-            const auto text = QStringLiteral("%1 · %2 · %3/%4%5").arg(transfer ? QStringLiteral("文件传输") : QStringLiteral("文件操作"), state.remote ? fromUtf8(state.serial) : QStringLiteral("本地"))
+            const auto title = QStringLiteral("%1 · %2 · %3/%4%5").arg(transfer ? QStringLiteral("文件传输") : QStringLiteral("文件操作"), state.remote ? fromUtf8(state.serial) : QStringLiteral("本地"))
                 .arg(state.records.size()).arg(state.total).arg(state.cancelling ? QStringLiteral(" · 取消中") : QString());
-            descriptions.push_back(text);
-            if (rebuildMenu) {
-                auto* action = taskMenu_->addAction(text + (transfer ? QStringLiteral("  ·  取消传输") : QStringLiteral("  ·  停止文件操作")));
-                action->setEnabled(!state.cancelling);
-                connect(action, &QAction::triggered, this, [this, id = state.id] { fileWorkspace_->cancelTransfer(id); updateTasks(); });
-            }
+            add(QStringLiteral("file/%1").arg(state.id), title, transfer ? QStringLiteral("取消传输") : QStringLiteral("停止文件操作"),
+                !state.cancelling, [this, id = state.id] { fileWorkspace_->cancelTransfer(id); });
         }
     }
     if (maintenancePanel_) {
-        const auto state=maintenancePanel_->snapshot();
-        if(state.active) {
-            ++count;
-            const auto label=QStringLiteral("诊断与维护 · %1 · %2").arg(fromUtf8(state.request.device.serial),fromUtf8(state.progress.message));
-            descriptions.push_back(label);
-            if(rebuildMenu) {
-                auto* action=taskMenu_->addAction(label+QStringLiteral(" · 停止任务"));
-                action->setEnabled(!state.cancelling);
-                connect(action,&QAction::triggered,this,[this,id=state.id]{maintenancePanel_->cancelTask(id);updateTasks();});
-            }
-        }
+        const auto state = maintenancePanel_->snapshot();
+        if (state.active) add(QStringLiteral("maintenance/%1").arg(state.id),
+            QStringLiteral("诊断与维护 · %1 · %2").arg(fromUtf8(state.request.device.serial), fromUtf8(state.progress.message)),
+            QStringLiteral("停止任务"), !state.cancelling, [this, id = state.id] { maintenancePanel_->cancelTask(id); });
     }
     if (boardInfoPanel_) {
         const auto state = boardInfoPanel_->snapshot();
-        if (state.active || (state.remotePending && boardInfoPanel_->busyForDevice(state.serial))) {
-            ++count;
-            const auto label = QStringLiteral("硬件信息 · %1 · %2")
-                                   .arg(fromUtf8(state.serial), fromUtf8(state.message));
-            descriptions.push_back(label);
-            if (rebuildMenu) {
-                auto* action = taskMenu_->addAction(
-                    label + (state.active ? QStringLiteral(" · 停止读取")
-                                          : QStringLiteral(" · 远端结束状态未确认")));
-                action->setEnabled(state.active && !state.cancelling);
-                connect(action, &QAction::triggered, this, [this, id = state.id] {
-                    boardInfoPanel_->cancelTask(id);
-                    updateTasks();
-                });
-            }
-        }
+        if (state.active || (state.remotePending && boardInfoPanel_->busyForDevice(state.serial)))
+            add(QStringLiteral("info/%1").arg(state.id), QStringLiteral("硬件信息 · %1 · %2").arg(fromUtf8(state.serial), fromUtf8(state.message)),
+                state.active ? QStringLiteral("停止读取") : QStringLiteral("远端结束状态未确认"),
+                state.active && !state.cancelling, [this, id = state.id] { boardInfoPanel_->cancelTask(id); });
     }
     if (toolbox_) {
         const auto state = toolbox_->snapshot();
-        if (state.active || state.remotePending) {
-            ++count;
-            const auto label = QStringLiteral("工具箱 · %1 · %2").arg(fromUtf8(state.serial), fromUtf8(state.message));
-            descriptions.push_back(label);
-            if (rebuildMenu) {
-                auto* action = taskMenu_->addAction(label + (state.active ? QStringLiteral(" · 停止任务") : QStringLiteral(" · 结束状态未知")));
-                action->setEnabled(state.active && !state.cancelling);
-                connect(action, &QAction::triggered, this, [this, id = state.id] { toolbox_->cancelTask(id); updateTasks(); });
-            }
-        }
+        if (state.active || state.remotePending)
+            add(QStringLiteral("tools/%1").arg(state.id), QStringLiteral("工具箱 · %1 · %2").arg(fromUtf8(state.serial), fromUtf8(state.message)),
+                state.active ? QStringLiteral("停止任务") : QStringLiteral("结束状态未知"),
+                state.active && !state.cancelling, [this, id = state.id] { toolbox_->cancelTask(id); });
+    }
+    for (auto* action : oldActions) {
+        taskMenu_->removeAction(action);
+        action->setEnabled(false);
+        action->deleteLater();
     }
     taskButton_->setText(count ? QStringLiteral("后台任务 %1").arg(count) : QStringLiteral("无后台任务"));
     taskButton_->setVisible(count > 0);

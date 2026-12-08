@@ -11,6 +11,7 @@ struct ToolboxSession {
     std::string serial;
     std::uint64_t generation = 0;
     std::function<std::shared_ptr<IAgentConnection>(std::string&)> openConnection;
+    std::function<std::shared_ptr<IAgentConnection>(std::string&)> openInventoryConnection;
 };
 struct NetworkTestOptions {
     std::uint32_t localInterface = 0;
@@ -23,6 +24,7 @@ struct ToolboxRequest {
     JsonValue arguments = JsonValue::object();
     NetworkTestOptions network;
     bool networkTest = false;
+    std::string wifiCredential; // One-shot input, excluded from reports and reconciliation.
 };
 struct ToolboxSnapshot {
     std::uint64_t id = 0, generation = 0;

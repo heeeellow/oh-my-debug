@@ -3,6 +3,14 @@
 #include "CSerialPort/SerialPortInfo.h"
 
 #include <algorithm>
+#include <chrono>
+#ifdef _WIN32
+#include <windows.h>
+#include <cfgmgr32.h>
+#include <setupapi.h>
+#include <devguid.h>
+#pragma comment(lib, "cfgmgr32.lib")
+#endif
 
 namespace testtools {
 
@@ -91,12 +99,19 @@ void CSerialPortTransport::open(const SerialConfig &config)
     hardwareFlow_.store(config.flowControl == FlowControl::Hardware);
     open_.store(true);
     publishStatus(TransportState::Connected, "本地串口已连接: " + config.endpoint);
+#ifdef _WIN32
+    presenceWorker_ = std::thread(&CSerialPortTransport::watchRemoval, this, config.endpoint);
+#endif
 }
 
 void CSerialPortTransport::close()
 {
     std::lock_guard<std::mutex> lock(controlMutex_);
     const bool wasOpen = open_.exchange(false);
+#ifdef _WIN32
+    presenceWake_.notify_all();
+    if (presenceWorker_.joinable()) presenceWorker_.join();
+#endif
     if (serialPort_.isOpen()) {
         serialPort_.close();
     }
@@ -104,6 +119,46 @@ void CSerialPortTransport::close()
         publishStatus(TransportState::Closed, "本地串口已关闭");
     }
 }
+
+#ifdef _WIN32
+void CSerialPortTransport::watchRemoval(std::string endpoint)
+{
+    if (endpoint.rfind("\\\\.\\", 0) == 0) endpoint.erase(0, 4);
+    if (endpoint.size() < 4 || _strnicmp(endpoint.c_str(), "COM", 3) != 0 ||
+        endpoint.find_first_not_of("0123456789", 3) != std::string::npos) return;
+    const std::wstring port(endpoint.begin(), endpoint.end());
+    wchar_t instance[MAX_DEVICE_ID_LEN]{};
+    auto devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_PORTS, nullptr, nullptr, DIGCF_PRESENT);
+    if (devices != INVALID_HANDLE_VALUE) {
+        SP_DEVINFO_DATA info{}; info.cbSize = sizeof(info);
+        for (DWORD i = 0; SetupDiEnumDeviceInfo(devices, i, &info); ++i) {
+            HKEY key = SetupDiOpenDevRegKey(devices, &info, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_QUERY_VALUE);
+            if (key == INVALID_HANDLE_VALUE) continue;
+            wchar_t value[64]{}; DWORD length = sizeof(value);
+            const auto status = RegGetValueW(key, nullptr, L"PortName", RRF_RT_REG_SZ, nullptr, value, &length);
+            RegCloseKey(key);
+            if (status == ERROR_SUCCESS && _wcsicmp(value, port.c_str()) == 0) {
+                if (!SetupDiGetDeviceInstanceIdW(devices, &info, instance, MAX_DEVICE_ID_LEN, nullptr)) instance[0] = 0;
+                break;
+            }
+        }
+        SetupDiDestroyDeviceInfoList(devices);
+    }
+    std::unique_lock<std::mutex> lock(presenceMutex_);
+    while (open_.load()) {
+        DEVINST devnode{};
+        wchar_t mapping[1024]{};
+        const bool removed = instance[0] ? CM_Locate_DevNodeW(&devnode, instance, CM_LOCATE_DEVNODE_NORMAL) == CR_NO_SUCH_DEVNODE
+            : !QueryDosDeviceW(port.c_str(), mapping, 1024) && GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (removed && open_.exchange(false)) {
+            lock.unlock();
+            publishStatus(TransportState::Closed, "本地串口已移除：" + endpoint);
+            return;
+        }
+        presenceWake_.wait_for(lock, std::chrono::milliseconds(750), [this] { return !open_.load(); });
+    }
+}
+#endif
 
 bool CSerialPortTransport::write(const ByteBuffer &data)
 {

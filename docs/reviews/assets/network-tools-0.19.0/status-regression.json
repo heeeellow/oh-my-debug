@@ -1,0 +1,43 @@
+{
+    "backgroundMenuProgress": {
+        "after950ms": "串口调试 · 端点 B · 计划发送 · 已提交 11 次  ·  停止计划发送",
+        "afterReopening": "串口调试 · 端点 B · 计划发送 · 已提交 11 次  ·  停止计划发送",
+        "atOpen": "串口调试 · 端点 B · 计划发送 · 已提交 2 次  ·  停止计划发送",
+        "liveTaskTooltip": "串口调试 · 端点 B · 计划发送 · 已提交 11 次",
+        "openDuringCheck": true
+    },
+    "gpioAfterSwitch": {
+        "lastTool": "network.iperf3.server",
+        "latestTaskOwner": "board-A",
+        "networkResultOnB": "设备 board-A · eth0 · #2 10:30:00\n工具任务已完成\n电脑 → 板卡：发送 935.00 Mbps，接收 934.00 Mbps，重传 0\n板卡 → 电脑：发送 935.00 Mbps，接收 934.00 Mbps，重传 0",
+        "newDeviceReadEnabled": false,
+        "newTarget": "board-B",
+        "resultOnA": "设备 board-A · gpiochip4 / 15 · #1 10:29:59\n工具任务已完成 · 读回低电平（0） · 已释放",
+        "resultOnB": "设备 board-A · gpiochip4 / 15 · #1 10:29:59\n工具任务已完成 · 读回低电平（0） · 已释放"
+    },
+    "refreshWhileAutomaticallyScanning": {
+        "buttonEnabled": true,
+        "completedDiscoveryCalls": 1,
+        "selectionAfterClick": "board-B",
+        "statusAfterClick": "● ADB：已连接"
+    },
+    "reverseOrderResultOwners": {
+        "gpio": "设备 board-A · gpiochip4 / 15 · #3 10:30:02\n工具任务已完成 · 读回低电平（0） · 已释放",
+        "network": "设备 board-A · eth0 · #2 10:30:00\n工具任务已完成\n电脑 → 板卡：发送 935.00 Mbps，接收 934.00 Mbps，重传 0\n板卡 → 电脑：发送 935.00 Mbps，接收 934.00 Mbps，重传 0"
+    },
+    "selectionAfterIdleClick": "board-B",
+    "startupWithTwoBoards": {
+        "adbStatus": "● ADB：已发现 2 台，待选择",
+        "deviceCount": 3,
+        "selected": "",
+        "shellEnabled": false
+    },
+    "verificationAfterDisconnect": {
+        "after3300ms": "验证已中断 · 端点 A 已断开 · A→B PASS / B→A 未完成",
+        "beforeDisconnect": "正在验证 · A→B PASS  /  B→A 等待",
+        "isVerifying": false,
+        "portAOpen": false,
+        "portBOpen": true
+    },
+    "verificationAfterReopen": "双向收发验证 · A→B PASS  /  B→A PASS"
+}

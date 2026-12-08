@@ -1,5 +1,8 @@
 #include "toolbox.h"
 #include "board_gpio.h"
+#include "ethernet_settings.h"
+#include "wifi_tools.h"
+#include "pwm_tools.h"
 #include "core/toolbox/toolbox_contract.h"
 #include "core/toolbox/iperf_json.h"
 #include <algorithm>
@@ -299,10 +302,17 @@ class NativeToolbox final : public IToolboxPlatform {
     JsonValue gpioInventory(const std::string& selected, std::int64_t cursor, int limit) override;
     JsonValue boardGpioInventory() override { return boardGpio_.inventory(allGpio()); }
     JsonValue networkInventory() override;
+    JsonValue networkDetails(const std::string& name) override { return ethernetDetails(name); }
+    bool hasPwm() const override { return pwm_.available(); }
+    JsonValue pwmInventory() override { return pwm_.inventory(); }
+    bool hasWifi() const override { return wifiAvailable(); }
+    JsonValue wifiStatus(const std::string& name) override { return testtools::agent::wifiStatus(name); }
+    bool hasNetworkSettings() const override { return ethernetSettingsAvailable(); }
     bool hasRunner() const override;
     BoardTestRunResult run(const BoardTestRunRequest&, const std::atomic_bool&) override;
   private:
     BoardGpioRegistry boardGpio_;
+    PwmTools pwm_;
     JsonValue allGpio() {
         auto result = gpioInventory({}, 0, 256);
         JsonValue::Array pins;
@@ -399,15 +409,16 @@ JsonValue NativeToolbox::networkInventory()
     for (const auto& item : flags) {
         const auto base = "/sys/class/net/" + item.first;
         std::error_code error;
-        const bool physical = std::filesystem::exists(base + "/device", error) &&
-            !std::filesystem::exists(base + "/wireless", error) && readText(base + "/type") == "1";
+        const bool wireless = wirelessInterface(item.first);
+        const bool physical = std::filesystem::exists(base + "/device", error) && !wireless && readText(base + "/type") == "1";
         auto integerFile = [&](const std::string& suffix) {
             try { const auto text = readText(base + suffix); const auto value = std::stoll(text);
                 return value >= 0 ? JsonValue::integer(value) : JsonValue::null(); }
             catch (...) { return JsonValue::null(); }
         };
         result.push_back(JsonValue::object({{"id", JsonValue::string(item.first)}, {"ipv4", JsonValue::array(ipv4[item.first])},
-            {"up", JsonValue::boolean((item.second & IFF_UP) != 0)}, {"physical", JsonValue::boolean(physical)},
+            {"index", integerFile("/ifindex")}, {"up", JsonValue::boolean((item.second & IFF_UP) != 0)}, {"physical", JsonValue::boolean(physical)},
+            {"wireless", JsonValue(wireless)},
             {"loopback", JsonValue::boolean((item.second & IFF_LOOPBACK) != 0)},
             {"operstate", JsonValue::string(readText(base + "/operstate"))}, {"mac", JsonValue::string(readText(base + "/address"))},
             {"speed_mbps", integerFile("/speed")}, {"duplex", JsonValue::string(readText(base + "/duplex"))},
@@ -431,9 +442,13 @@ BoardTestRunResult NativeToolbox::run(const BoardTestRunRequest& request, const 
     auto result = initialResult(request.capabilityId);
     try {
         if (!request.toolbox) throw std::runtime_error("missing tool context");
+        if (request.capabilityId.rfind("wlan.", 0) == 0) return runWifi(request, cancel);
+        if (request.capabilityId == "pwm.output") return pwm_.output(request, cancel);
         if (request.capabilityId == "gpio.board.read" || request.capabilityId == "gpio.board.set")
             return boardGpio_.run(request, cancel, [this] { return allGpio(); });
 #if defined(__linux__)
+        if (request.capabilityId == "network.ipv4.configure")
+            return configureEthernet(request, cancel);
         return request.capabilityId == "network.iperf3.server" ? network(request, cancel) : gpio(request, cancel);
 #else
         (void)cancel; throw std::runtime_error("native board tools require Linux or Android");

@@ -52,7 +52,7 @@ class MainWindow final : public QMainWindow {
     friend class MainWindowUiChecks;
     enum class StatusTone { Neutral, Good, Warning, Error };
 
-    enum PageIndex { SerialPage = 0, DeviceInfoPage, FileTransferPage, MirrorPage, TerminalPage, GpioPage, NetworkPage };
+    enum PageIndex { SerialPage = 0, DeviceInfoPage, FileTransferPage, MirrorPage, TerminalPage, GpioPage, NetworkPage, PwmPage };
 
     void buildUi();
     QWidget* buildTopBar();

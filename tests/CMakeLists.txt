@@ -5,7 +5,8 @@ find_package(Threads REQUIRED)
 enable_testing()
 
 add_executable(testtools-toolbox-tests toolbox_tests.cpp
-    ../src/agent/toolbox.cpp ../src/agent/toolbox_platform.cpp ../src/agent/board_gpio.cpp ../src/agent/board_test_job.cpp
+    ../src/agent/toolbox.cpp ../src/agent/toolbox_platform.cpp
+    ../src/agent/ethernet_settings.cpp ../src/agent/platform_command.cpp ../src/agent/wifi_tools.cpp ../src/agent/pwm_tools.cpp ../src/agent/board_gpio.cpp ../src/agent/board_test_job.cpp
     ../src/application/toolbox/toolbox_service.cpp
     ../src/core/toolbox/toolbox_contract.cpp ../src/core/toolbox/iperf_json.cpp
     ../src/core/protocol/json_value.cpp)
@@ -134,3 +135,14 @@ if(MSVC)
     target_compile_options(testtools-gpio-inventory-tests PRIVATE /utf-8)
 endif()
 add_test(NAME gpio-inventory-contract COMMAND testtools-gpio-inventory-tests)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(testtools-board-io-tests board_io_tests.cpp
+        ../src/agent/ethernet_settings.cpp ../src/agent/wifi_tools.cpp ../src/agent/pwm_tools.cpp
+        ../src/core/toolbox/toolbox_contract.cpp ../src/core/protocol/json_value.cpp)
+    target_compile_features(testtools-board-io-tests PRIVATE cxx_std_17)
+    target_include_directories(testtools-board-io-tests PRIVATE ../src ../third_party/nlohmann)
+    target_link_libraries(testtools-board-io-tests PRIVATE Threads::Threads)
+    add_test(NAME board-io-platforms COMMAND testtools-board-io-tests)
+    set_tests_properties(board-io-platforms PROPERTIES TIMEOUT 25)
+endif()

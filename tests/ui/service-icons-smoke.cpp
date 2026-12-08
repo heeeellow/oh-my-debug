@@ -167,6 +167,15 @@ int MainWindowUiChecks::run(int argc, char** argv)
             window.applyDeviceScan(empty, true);
             testtools::DeviceScanResult initial;
             initial.devices.push_back({"initial-device", "device", "model:fixture"});
+            auto multiple = initial;
+            multiple.devices.push_back({"second-device", "device", "model:fixture2"});
+            for (int order = 0; order != 2; ++order) {
+                window.applyDeviceScan(multiple, true);
+                window.applyDeviceScan(multiple, false);
+                check(window.selectedDevice().serial.empty() && !window.adbTerminalButton_->isEnabled(),
+                      "ambiguous discovery enabled a board operation");
+                std::reverse(multiple.devices.begin(), multiple.devices.end());
+            }
             window.applyDeviceScan(initial, true);
             check(window.selectedDevice().serial == "initial-device" &&
                       window.adbStatusLabel_->text().contains(QStringLiteral("已连接")),

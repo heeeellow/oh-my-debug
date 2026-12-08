@@ -36,7 +36,7 @@ class RemoteJob {
         if (!validToolToken(instance) || jsonString(info, "schema") != "toolbox.info/v1") throw std::runtime_error("板端工具接口版本不匹配");
     }
     ~RemoteJob() { connection->close(); }
-    void start(const std::string& id, const JsonValue& arguments)
+    void start(const std::string& id, const JsonValue& arguments, const std::string& credential)
     {
         capability = id;
         auto prepared = toolboxRpc(*connection, "toolbox.prepare", identity(owner, instance));
@@ -46,6 +46,7 @@ class RemoteJob {
         params.objectItems()["operation_id"] = JsonValue::string(operation);
         params.objectItems()["capability_id"] = JsonValue::string(id);
         params.objectItems()["arguments"] = arguments;
+        if (!credential.empty()) params.objectItems()["credential"] = JsonValue(credential);
         mayHaveStarted = true;
         last = toolboxRpc(*connection, "job.start", params); validate();
         cursor = jsonInteger(last, "next_cursor");
@@ -138,6 +139,10 @@ JsonValue toolboxRpc(IAgentConnection& connection, const std::string& method, co
 }
 std::string toolStageText(const std::string& phase)
 {
+    if (phase == "wifi_connecting") return "正在连接热点";
+    if (phase == "wifi_scanning") return "正在扫描热点";
+    if (phase == "pwm_output") return "PWM 正在输出";
+    if (phase == "applying") return "正在应用板端网络配置";
     if (phase == "holding") return "正在保持输出";
     if (phase == "pulsing") return "正在输出脉冲";
     if (phase == "monitoring") return "正在监听边沿";
@@ -167,6 +172,9 @@ bool ToolboxService::prepare(ToolboxRequest request, bool conflict, std::string&
         if (!host_ || net.localInterface == 0 || net.direction < 0 || net.direction > 2) { error = "请选择有效的电脑网卡与方向"; return false; }
     }
     if (!validateToolArguments(request.capability, request.arguments, error)) return false;
+    if (request.capability == "wlan.connect" ? !validWifiCredential(jsonString(request.arguments, "security"), request.wifiCredential) : !request.wifiCredential.empty()) {
+        error = "热点密码长度或格式不符合认证方式"; return false;
+    }
     const auto id = state_.id + 1;
     state_ = {}; state_.id = id; state_.serial = request.session.serial;
     state_.generation = request.session.generation; state_.capability = request.capability;
@@ -181,7 +189,7 @@ bool ToolboxService::prepare(ToolboxRequest request, bool conflict, std::string&
 void ToolboxService::executePrepared()
 {
     ToolboxRequest request;
-    { std::lock_guard<std::mutex> lock(mutex_); if (!state_.active || executing_) return; executing_ = true; request = request_; }
+    { std::lock_guard<std::mutex> lock(mutex_); if (!state_.active || executing_) return; executing_ = true; request = std::move(request_); }
     std::unique_ptr<RemoteJob> remote;
     std::atomic_bool localCancel{false};
     std::future<ToolProcessResult> localFuture;
@@ -218,7 +226,7 @@ void ToolboxService::executePrepared()
             if (cancel_) { finalState = "cancelled"; break; }
             remote = std::make_unique<RemoteJob>(request.session, owner_);
             // 在可能失去启动响应前保存操作标识；取消/复核始终针对原实例。
-            try { remote->start(request.capability, request.arguments); } catch (...) {
+            try { remote->start(request.capability, request.arguments, request.wifiCredential); request.wifiCredential.clear(); } catch (...) {
                 std::lock_guard<std::mutex> lock(mutex_); state_.instance = remote->instance;
                 state_.operation = remote->operation; state_.job = remote->job; throw;
             }
@@ -370,6 +378,7 @@ bool ToolboxService::reconcile(const ToolboxSession& session, std::string& error
         std::lock_guard<std::mutex> lock(mutex_);
         if (state_.id != previous.id) return false;
         state_.remotePending = false; state_.message = instance == previous.instance ? "已复核原任务结束" : "原板端服务已重启，旧任务资源已释放";
+        if (previous.capability == "network.ipv4.configure") state_.message += "，请刷新板端网口并核对已保存配置";
         if (previous.capability == "gpio.board.set") state_.message += "；GPIO 设置可能仍然生效，请重新读取当前状态";
         state_.state = "failed";
         state_.report.objectItems()["state"] = JsonValue::string(state_.state);

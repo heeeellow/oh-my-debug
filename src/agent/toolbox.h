@@ -13,6 +13,7 @@ std::int64_t toolClockMs();
 struct ToolContext {
     mutable std::mutex mutex;
     std::string owner, operation, instance, capability, argumentsText;
+    std::string wifiCredential;
     JsonValue arguments = JsonValue::object();
     std::uint64_t jobId = 0, eventSequence = 0;
     std::int64_t issuedAt = 0;
@@ -42,6 +43,12 @@ class IToolboxPlatform {
     virtual JsonValue gpioInventory(const std::string& chip, std::int64_t cursor, int limit) = 0;
     virtual JsonValue boardGpioInventory() { return JsonValue::object({{"schema", JsonValue::string("gpio.board.inventory/v1")}, {"endpoints", JsonValue::array()}}); }
     virtual JsonValue networkInventory() = 0;
+    virtual JsonValue networkDetails(const std::string&) { return JsonValue::object(); }
+    virtual bool hasNetworkSettings() const { return false; }
+    virtual bool hasWifi() const { return false; }
+    virtual JsonValue wifiStatus(const std::string&) { return JsonValue::object(); }
+    virtual JsonValue pwmInventory() { return JsonValue::object(); }
+    virtual bool hasPwm() const { return false; }
     virtual bool hasRunner() const = 0;
     virtual BoardTestRunResult run(const BoardTestRunRequest&, const std::atomic_bool&) = 0;
 };

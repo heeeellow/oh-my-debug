@@ -400,6 +400,14 @@
     <ClCompile Include="src\adapters\device\windows_toolbox_host.cpp" />
     <ClCompile Include="src\ui\pages\toolbox_workspace.cpp" />
     <ClCompile Include="src\ui\pages\toolbox_pages.cpp" />
+    <ClCompile Include="src\ui\pages\network_overview.cpp" />
+    <ClInclude Include="src\ui\pages\network_overview.h" />
+    <ClCompile Include="src\ui\pages\board_tool_page.cpp" />
+    <ClInclude Include="src\ui\pages\board_tool_page.h" />
+    <ClCompile Include="src\ui\pages\wlan_page.cpp" />
+    <ClInclude Include="src\ui\pages\wlan_page.h" />
+    <ClCompile Include="src\ui\pages\pwm_page.cpp" />
+    <ClInclude Include="src\ui\pages\pwm_page.h" />
     <ClCompile Include="src\ui\widgets\toolbox_plot.cpp" />
     <ClInclude Include="src\core\toolbox\toolbox_contract.h" />
     <ClInclude Include="src\core\toolbox\iperf_json.h" />

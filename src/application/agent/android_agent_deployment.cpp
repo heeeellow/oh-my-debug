@@ -247,7 +247,7 @@ AndroidAgentDeployment::deployAndForward(const std::string& serial,
         }
         const auto permissions = adb.runCommand(
             serial,
-            {"shell", std::string(file.executable ? "chmod 755 " : "chmod 644 ") + temporary},
+            {"shell", std::string(file.executable ? "chmod 755 " : file.role == "ethernet_settings" ? "chmod 444 " : "chmod 644 ") + temporary},
             std::chrono::seconds(3));
         if (permissions.exitCode != 0 || permissions.timedOut) {
             adb.runCommand(

@@ -7,6 +7,8 @@
 
 #include <atomic>
 #include <mutex>
+#include <thread>
+#include <condition_variable>
 
 namespace testtools {
 
@@ -33,6 +35,12 @@ private:
     std::atomic<bool> open_{false};
     std::atomic<bool> hardwareFlow_{false};
     std::mutex controlMutex_;
+#ifdef _WIN32
+    std::thread presenceWorker_;
+    std::condition_variable presenceWake_;
+    std::mutex presenceMutex_;
+    void watchRemoval(std::string endpoint);
+#endif
 };
 
 } // namespace testtools

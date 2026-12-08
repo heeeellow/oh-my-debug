@@ -18,7 +18,7 @@ Agent 是运行在 ARM Android 或 ARM Linux 板端的无 Qt C++17 服务，控�
 - `serial.list`：设备节点、USB 接口名称、读写权限和占用进程。
 - `serial.open` / `serial.close`：由 Agent 独占打开串口并分配临时原始数据端口。
 - `job.start` / `job.status` / `job.cancel`：启动、查询或取消受控板级任务。
-- `toolbox.info/prepare/abort`、`gpio.chip.list`、`network.interface.list`、`job.progress/renew`、
+- `toolbox.info/prepare/abort`、`gpio.chip.list`、`pwm.channel.list`、`wlan.status`、`network.interface.list`、`job.progress/renew`、
   `gpio.hold.extend`：工具箱实例、操作票据、元数据和所属任务控制，确切格式见下文。
 - 强制协议版本、请求 ID、方法和串口参数类型、范围与枚举校验。
 
@@ -128,6 +128,9 @@ termios 兼容字段，不代表 USB 总线或模块内部 UART 的物理速率�
 | `gpio.chip.list` | 可选 `chip:string`、`cursor:int=0`（0–65536）、`limit:int=128`（1–256） | `gpio.inventory/v1`；`chips,pins,total,next_cursor,complete,unavailable` |
 | `gpio.board.list` | `{}` | `gpio.board.inventory/v1`；`endpoints,complete,unavailable`，最多 128 个端点，不读取电平 |
 | `network.interface.list` | `{}` | `network.inventory/v1`；`interfaces` 数组 |
+| `network.interface.details` | `{interface}` | `network.interface.details/v1`；当前 IPv4 前缀、默认网关、路由、可用的 DNS 与已保存配置，分项返回错误 |
+| `wlan.status` | 可选 `interface` | `wlan.status/v1`，返回 radio、interfaces、当前 interface、associated、ssid、bssid、ipv4、缓存 aps。热点记录包含身份、频率、信号和安全类型。 |
+| `pwm.channel.list` | `{}` | `pwm.inventory/v1`，channels 项包含 chip、controller、channel、name、available、reason 和可读取的 period_ns、duty_ns、enable。 |
 
 GPIO controller 字段为 `id,name,label,lines,accessible,linux_base`，失败含 `error`；pin 为
 `chip,offset,name,consumer,direction,used,active_low,drive,abi,global_number`。`linux_base/global_number` 在实际 sysfs 设备身份匹配后提供，否则为 null；禁止从 gpiochip 序号猜基址。
@@ -148,7 +151,7 @@ Agent 0.3.12 新增独立能力 `gpio.board.list/read/set`，桌面先核对能�
 
 ### 执行与白名单参数
 
-工具启动接受且只接受：
+工具启动参数示例如下。唯一额外输入是连接 WLAN 时独立传递的凭据。
 
 ```json
 {"owner_id":"0123456789abcdef0123456789abcdef","instance_id":"0123456789abcdef0123456789abcdef","operation_id":"op-1","capability_id":"gpio.pin.read","arguments":{"chip":"gpiochip4","offset":15}}
@@ -163,6 +166,13 @@ Agent 0.3.12 新增独立能力 `gpio.board.list/read/set`，桌面先核对能�
 | `gpio.board.read` | `endpoint_id:string(32位小写十六进制),adapter:rocktech-gpio/v1或rk-gpio/v1` |
 | `gpio.board.set` | 同上，加 `level:int(0/1)`，物理输出；Agent 转换为驱动命令 10/11，无 hold/drive/路径参数 |
 | `network.iperf3.server` | `interface:string,bind_ip:IPv4,peer_ip:IPv4,port:int(5201–5210),duration_sec:int(1–60),protocol:tcp/udp,parallel:int(1–8),udp_bps:int(1000000–1000000000)` |
+| `network.ipv4.configure` | 固定 `interface,index,mac,profile,mode`。模式为 `dhcp` 或 `static`，固定模式另需 `address,prefix,gateway,dns[]`，空网关和空 DNS 允许。 |
+| `wlan.radio` | `enabled:bool` |
+| `wlan.scan` / `wlan.disconnect` | `interface:string` |
+| `wlan.connect` | `interface,ssid,bssid,security`，security 为 open、wpa2 或 wpa3。仅此能力的 job.start 可在 arguments **外**带 `credential:string`，复核和报告只使用非秘密参数。 |
+| `pwm.output` | `chip,controller,channel,frequency_hz,duty_permille,duration_sec`。chip 和 controller 来自清单；通道 0–4095、频率 1–1000000 Hz、占空比 0–1000 千分比、时长 1–300 秒。 |
+
+WLAN 的任务硬期限为 55 秒。开关、连接、断开标记 `network_configuration`，扫描标记 `wireless_scan`。PWM 输出标记 `hardware_control`，占用 `toolbox.task` 和 `pwm.channel`，硬期限为输出时长加 4 秒。驱动读回的纳秒值以十进制字符串返回，清理成功时 observations 含 released。执行端仅用板端重新枚举定位的控制器打开通道。
 
 `drive` 固定为 `push_pull/open_drain/open_source`；界面只开放已实施的推挽选项。
 UDP 强制 `parallel=1`。IPv4 使用十进制四段，拒绝前导零、0/8、127/8 和组播/保留高段。
@@ -173,6 +183,10 @@ UDP 强制 `parallel=1`。IPv4 使用十进制四段，拒绝前导零、0/8、1
 终态 observations 含 `endpoint,before_value,physical_level`（可读时）、`persistent,write_attempted,write_completed`；
 设置另含 `target_level,driver_command,direction_verified`（执行到对应步骤时）。write_completed 只表示完整提交字节，任务成功还要求读回、方向和身份匹配。
 读回或后续核对失败仍返回已有 observations；缺失字段不补零。服务重启后旧任务失败，重新读值只确认当前状态，不反推旧写入或恢复成功。
+
+以太网配置风险为 `network_configuration`，占用 `toolbox.task` 和 `network.interface`，硬期限 45 秒。
+`profile` 使用 Android 服务标识或 NetworkManager 配置 UUID。未接线时可使用绑定到本口的保存配置，新建意图用 `new-ethernet` 标识；仅写入任务可以创建配置。服务端再次核对物理网口和配置身份，再以固定参数调用系统接口。
+结果 observations 保存可获取的 `before,write_attempted,readback`。无载波保存且读回一致时返回 `waiting_for_link=true`。已写入的系统设置会在任务停止后保留。详见 [网口与路由](features/TOOLBOX.md#网口与路由)。
 
 同操作/同参数重复启动返回原任务进度，不重复执行；参数改变返回 `operation_conflict`。
 与旧信息任务共用一个 Agent 任务位，冲突立即拒绝，不排队执行。GPIO 由内核独占行句柄裁决。

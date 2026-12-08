@@ -95,9 +95,9 @@ void closeAndRemoveForward(const std::string& serial,
 
 } // namespace
 
-std::shared_ptr<IAgentConnection> AgentConnectionService::createClient()
+std::shared_ptr<IAgentConnection> AgentConnectionService::createClient(std::chrono::milliseconds timeout)
 {
-    return std::make_shared<AgentClient>();
+    return std::make_shared<AgentClient>(timeout);
 }
 
 bool AgentConnectionService::checkConnection(std::uint16_t localPort, std::string& error)

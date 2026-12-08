@@ -93,6 +93,26 @@ class Host final : public IToolboxHost {
 };
 void validation()
 {
+    auto ip = JsonValue::object({{"interface", JsonValue("eth0")}, {"index", JsonValue(2)}, {"mac", JsonValue("02:00:00:00:00:01")},
+        {"profile", JsonValue("android-ethernet")}, {"mode", JsonValue("dhcp")}});
+    std::string reason;
+    auto valid = [&](JsonValue value) { return validateToolArguments("network.ipv4.configure", value, reason); };
+    check(valid(ip), "minimal DHCP configuration rejected");
+    ip.objectItems()["address"] = JsonValue("192.0.2.10");
+    check(!valid(ip), "DHCP accepted a fixed address");
+    ip.objectItems()["mode"] = JsonValue("static"); ip.objectItems()["prefix"] = JsonValue(24);
+    ip.objectItems()["gateway"] = JsonValue("192.0.2.1"); ip.objectItems()["dns"] = JsonValue::array({JsonValue("192.0.2.53")});
+    check(valid(ip), "valid static profile rejected");
+    for (const auto* address : {"192.0.2.0", "192.0.2.255", "127.0.0.1", "239.1.1.1", "192.0.2.3/24"}) {
+        auto broken = ip; broken.objectItems()["address"] = JsonValue(address);
+        check(!valid(broken), "invalid static address accepted");
+    }
+    auto bad = ip; bad.objectItems()["gateway"] = JsonValue("198.51.100.1"); check(!valid(bad), "off-link gateway accepted");
+    bad = ip; bad.objectItems()["prefix"] = JsonValue(33); check(!valid(bad), "invalid prefix accepted");
+    bad = ip; bad.objectItems()["dns"] = JsonValue::array({JsonValue("1.1.1.1"), JsonValue("1.1.1.1")}); check(!valid(bad), "duplicate DNS accepted");
+    bad = ip; bad.objectItems()["interface"] = JsonValue("-all"); check(!valid(bad), "invalid interface accepted");
+    bad = ip; bad.objectItems()["command"] = JsonValue("x"); check(!valid(bad), "unknown network field accepted");
+    ip.objectItems()["gateway"] = JsonValue(""); ip.objectItems()["dns"] = JsonValue::array(); check(valid(ip), "bench cable requires optional gateway or DNS");
     RockchipGpioNumber pinNumber; std::string conversionError;
     check(convertRockchipGpio("GPIO3_B4", pinNumber, conversionError) && pinNumber.number == 108 && pinNumber.offset == 12, "GPIO name conversion failed");
     check(convertRockchipGpio("108", pinNumber, conversionError) && pinNumber.name == "GPIO3_B4", "GPIO reverse conversion failed");
@@ -108,6 +128,16 @@ void validation()
     check(!validateToolArguments("gpio.board.set", board, error), "driver command bypassed board level whitelist");
     board.objectItems()["level"] = JsonValue::integer(1); board.objectItems()["path"] = JsonValue::string("/sys/class/rock_gpio/gpio1/value");
     check(!validateToolArguments("gpio.board.set", board, error), "arbitrary board GPIO path accepted");
+    auto pwm=JsonValue::object({{"chip",JsonValue("pwmchip0")},{"controller",JsonValue("platform/pwm0")},
+        {"channel",JsonValue(0)},{"frequency_hz",JsonValue(1000)},{"duty_permille",JsonValue(250)},{"duration_sec",JsonValue(1)}});
+    check(validateToolArguments("pwm.output",pwm,error),"valid PWM output rejected");
+    pwm.objectItems()["duty_permille"]=JsonValue(1001); check(!validateToolArguments("pwm.output",pwm,error),"invalid duty accepted");
+    pwm.objectItems()["duty_permille"]=JsonValue(0); pwm.objectItems()["chip"]=JsonValue("../pwmchip0");
+    check(!validateToolArguments("pwm.output",pwm,error),"PWM selector accepted a path");
+    auto wifi=JsonValue::object({{"interface",JsonValue("wlan0")},{"ssid",JsonValue("Bench 5G")},{"bssid",JsonValue("02:00:00:00:00:22")},{"security",JsonValue("wpa2")}});
+    check(validateToolArguments("wlan.connect",wifi,error) && validWifiCredential("wpa2","test-only-key"),"valid Wi-Fi connection rejected");
+    wifi.objectItems()["credential"]=JsonValue("unreported");
+    check(!validateToolArguments("wlan.connect",wifi,error) && !validWifiCredential("open","unused") && !validWifiCredential("wpa2","short"),"Wi-Fi secret in reportable arguments accepted");
     args.objectItems()["direction"] = JsonValue::string("input"); check(!validateToolArguments("gpio.pin.read", args, error), "read changed direction");
     args = readArgs(); args.objectItems()["chip"] = JsonValue::string("../gpiochip0"); check(!validateToolArguments("gpio.pin.read", args, error), "path traversal accepted");
     args = readArgs(); args.objectItems()["offset"] = JsonValue::integer(-1); check(!validateToolArguments("gpio.pin.read", args, error), "negative line accepted");
@@ -193,8 +223,9 @@ void serviceAndLostResponse()
     host->calls = 0; host->failAt = 1;
     check(service.prepare(request, false, error), "failure-case prepare failed"); service.executePrepared();
     const auto failed = service.snapshot();
-    check(failed.state == "failed" && host->calls == 1 &&
-        jsonString(failed.report.find("runs")->arrayItems()[1], "state") == "not_run", "failed direction did not preserve unexecuted direction");
+    const auto* runs = failed.report.find("runs");
+    check(failed.state == "failed" && host->calls == 1 && runs && runs->isArray() && runs->arrayItems().size() == 2 &&
+        jsonString(runs->arrayItems()[1], "state") == "not_run", "failed direction did not preserve unexecuted direction");
 }
 void boundedStop()
 {

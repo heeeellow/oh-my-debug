@@ -23,6 +23,15 @@ QString applicationStyleSheet()
             font-weight: 400;
         }
         QMainWindow, QWidget#appSurface { background: #f7f6f4; }
+        QTabWidget#networkToolTabs::pane { border: 0; }
+        QTabBar#networkToolNavigation::tab {
+            padding: 6px 15px; margin-right: 4px; color: #67615c;
+            background: transparent; border-bottom: 2px solid transparent;
+        }
+        QTabBar#networkToolNavigation::tab:selected {
+            color: #854f37; font-weight: 600; border-bottom-color: #ac6848;
+        }
+        QTabBar#networkToolNavigation::tab:hover { background: #efeae5; }
         QDialog#atCommandDialog { background: #fbfaf9; }
         QTableWidget, QTreeWidget, QListWidget {
             background: #ffffff; alternate-background-color: #faf9f8;
@@ -338,7 +347,8 @@ QString applicationStyleSheet()
         QLabel#testStatusGood { color: #5d715f; }
         QLabel#testStatusError { color: #a34a42; }
         QFrame#serialResults QLabel { font-size: 13px; }
-        QComboBox, QLineEdit, QSpinBox {
+    )" R"(
+        QComboBox, QLineEdit, QAbstractSpinBox {
             min-height: 32px;
             padding: 0 10px;
             background: #ffffff;
@@ -369,18 +379,18 @@ QString applicationStyleSheet()
             width: 11px;
             height: 11px;
         }
-        QSpinBox { padding-right: 30px; }
-        QSpinBox::up-button, QSpinBox::down-button {
+        QAbstractSpinBox { padding-right: 30px; }
+        QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
             subcontrol-origin: border; width: 26px; height: 17px;
             border-left: 1px solid #cfc9c2; background: #f8f6f3;
         }
-        QSpinBox::up-button { subcontrol-position: top right; border-top-right-radius: 7px; }
-        QSpinBox::down-button { subcontrol-position: bottom right; border-bottom-right-radius: 7px; border-top: 1px solid #ddd8d3; }
-        QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: #eee7e1; }
-        QSpinBox::up-button:pressed, QSpinBox::down-button:pressed { background: #e5d8cd; }
-        QSpinBox::up-button:disabled, QSpinBox::down-button:disabled { background: #eeece9; }
-        QSpinBox::up-arrow { image: url(:/testtools/icons/arrow-up-bold.svg); width: 11px; height: 11px; }
-        QSpinBox::down-arrow { image: url(:/testtools/icons/arrow-down-bold.svg); width: 11px; height: 11px; }
+        QAbstractSpinBox::up-button { subcontrol-position: top right; border-top-right-radius: 7px; }
+        QAbstractSpinBox::down-button { subcontrol-position: bottom right; border-bottom-right-radius: 7px; border-top: 1px solid #ddd8d3; }
+        QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background: #eee7e1; }
+        QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed { background: #e5d8cd; }
+        QAbstractSpinBox::up-button:disabled, QAbstractSpinBox::down-button:disabled { background: #eeece9; }
+        QAbstractSpinBox::up-arrow { image: url(:/testtools/icons/arrow-up-bold.svg); width: 11px; height: 11px; }
+        QAbstractSpinBox::down-arrow { image: url(:/testtools/icons/arrow-down-bold.svg); width: 11px; height: 11px; }
         QComboBox QAbstractItemView {
             background: #ffffff;
             border: 1px solid #cfc9c2;
@@ -390,9 +400,9 @@ QString applicationStyleSheet()
             selection-color: #302f2d;
             outline: 0;
         }
-        QComboBox:hover, QLineEdit:hover, QSpinBox:hover { border-color: #a79e96; }
-        QComboBox:focus, QLineEdit:focus, QSpinBox:focus { border: 1px solid #b56e52; }
-        QComboBox:disabled, QLineEdit:disabled, QSpinBox:disabled {
+        QComboBox:hover, QLineEdit:hover, QAbstractSpinBox:hover { border-color: #a79e96; }
+        QComboBox:focus, QLineEdit:focus, QAbstractSpinBox:focus { border: 1px solid #b56e52; }
+        QComboBox:disabled, QLineEdit:disabled, QAbstractSpinBox:disabled {
             background: #eeece9; color: #918a84; border-color: #ddd8d3;
         }
         QFrame#topBar QComboBox {

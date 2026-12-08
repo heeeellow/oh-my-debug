@@ -99,7 +99,7 @@ ctest --test-dir build/tests/ui -C Release --output-on-failure
 
 隔离产品对象时增加 `-DTESTTOOLS_HOST_OBJECT_DIRECTORY='<absolute Release object directory>'`，
 同时保持测试与产品的编译器版本一致。`toolbox-contract` 覆盖协议、租约、未知结束与测速协调；
-`toolbox-ui` 覆盖两页的门禁、确认取消、结果与关闭，不操作真实引脚或发送实际测试流量。
+`toolbox-ui` 覆盖网络工具、GPIO 和 PWM 的门禁、确认取消、结果与关闭，不操作真实引脚或发送实际测试流量。
 
 `serial-workspace-smoke` 验证页面分离、偏好和端口交接；`terminal-throughput-smoke`
 包含连续输出、空闲交互与回显延迟检查。计时检查应在低负载下单独运行，不能把并行编译造成的延迟当成产品结论。
@@ -111,7 +111,7 @@ ctest --test-dir build/tests/ui -C Release --output-on-failure
 `--live-inspect` 使用相同参数只读取元数据和抓图；`--chart-report <report.json> <output.png>` 从已有样本重绘，不访问设备。
 `--live-board-inspect` 使用相同四个参数，在显式选择的真实服务上发现设备控制接口、读取首个端点并抓图，断言任务为 `gpio.board.read`，不发送 GPIO 写入。
 `maintenance-backend-smoke --inspect-loader <adb-program> <serial> <output.txt>` 仅执行当前设备的 Loader 支持信息读取，不发送重启请求；默认 CTest 不访问真实设备。
-Linux 主机的 toolbox-contract 另含两类驱动接口的隔离文件系统夹具，模拟内核 show/store；Windows 主机仅运行可移植契约。
+Linux 主机的 toolbox-contract 另含两类 GPIO 驱动夹具。Linux 专项 `board-io-platforms` 使用临时 sysfs 和模拟 NetworkManager 命令，覆盖未接线 IP 预设、热点关联与密码隔离、PWM 限时输出和取消清理。它不修改主机网络或真实 PWM，可从 `tests/` 配置后执行 `ctest -R board-io-platforms --output-on-failure`。Windows 运行可移植契约和原生 Qt 界面测试。
 
 无设备界面快照：
 
@@ -121,13 +121,15 @@ Linux 主机的 toolbox-contract 另含两类驱动接口的隔离文件系统�
 ```
 
 `--offline` 不启动 ADB 或真实串口；不可与实机诊断入口混用。
-工具箱页面参数为 `--ui-page gpio` 或 `network`。多次快照顺序启动并等待退出，
+工具箱页面参数为 `--ui-page gpio`、`pwm` 或 `network`。多次快照顺序启动并等待退出，
 使用独立 `TESTTOOLS_DATA_DIR` 和 `TESTTOOLS_TOOLBOX_PREFERENCES_DIRECTORY`，避免碰到用户偏好。
 界面改动至少检查目标分辨率、控件状态与异常路径。
 构建、静态、模拟、实机、异常和压力结果分别记录，未执行写“未验证”。
 内置 `--self-test` 可能访问设备，不能当作离线检查调用。
 
 ## 4. Agent 构建
+
+Android 目标随包构建网络服务辅助 DEX，其中包含 EthernetSettings 与 WifiTools 及内部类。两种 ABI 都由 Bundle 清单校验该文件。
 
 板端服务与桌面程序在同一仓库开发，分别生成不同平台的程序。
 
@@ -153,7 +155,7 @@ msbuild .\OhMyDebug.vcxproj /m /p:VCToolsVersion=14.44.35207 /p:Configuration=Re
 ```
 
 固定矩阵为 Android `armeabi-v7a`、`arm64-v8a`（最低 API 23、Bionic、静态 C++ 运行库）
-及 Linux `aarch64/glibc-2.31`。Android 使用 NDK，Linux 在 WSL2 Ubuntu-24.04 的用户目录编译；
+及 Linux `aarch64/glibc-2.31`。Android 使用 NDK、Android SDK platform/build-tools（D8）和 JDK（支持 JAVA_HOME、Android Studio 的内置 JBR 或 PATH 中的 javac）从源码生成同包的以太网服务适配器。Linux 在 WSL2 Ubuntu-24.04 的用户目录编译；
 可信工具链通过 `scripts/install-linux-aarch64-toolchain.sh` 安装，不需要 sudo。
 可通过 `-WslDistribution`、`-LinuxToolchainRoot` 指定环境。CMake/Ninja 来自参数或 PATH。
 
@@ -182,7 +184,7 @@ Qt、MSVC app-local 运行库与配套工具随包提供，不要求测试人员
 
 先提交并核对目标源码版本，确认完整 Agent Bundle，构建对应桌面 Release，再提供同版本 Qt 源码目录，以收集许可与第三方声明。
 板端代码或部署内容变化时按上一节执行 Agent 矩阵；仅桌面/文档变化可复用已经校验、版本一致的 Bundle。
-脚本收集[本版更新说明](releases/0.18.1.md)、使用手册、工具箱帮助和第三方说明；便携帮助去掉仅在源码仓库可用的导航，并检查包内相对链接。
+脚本按 `VERSION.txt` 收集对应的[版本说明](releases/0.20.0.md)、使用手册、工具箱帮助和第三方说明，并检查便携包内的相对链接。
 通过 `-VcRuntimeDirectory` 指定 Visual Studio Redist 下的 x64 CRT 目录；必需运行库缺失、架构错误或版本过旧时停止打包。
 采用 [Microsoft app-local 部署](https://learn.microsoft.com/cpp/windows/choosing-a-deployment-method)；不安装运行库或修改系统环境。
 

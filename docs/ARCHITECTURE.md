@@ -110,6 +110,8 @@ UI 只读取快照并投递停止意图。偏好和报告写入也在后台，Qt
 `BoardGpioRegistry` 在 Agent 内适配固定的公司 sysfs ABI，按驱动、设备树和原生行信息关联端点；
 端点标识不接受路径透传，执行时重新核对身份。它复用 ToolboxAgent 的任务归属，保持原生 GPIO 申请规则。
 
+桌面网口页通过应用层工具任务固定目标设备和会话。Windows 适配器调用 IP Helper 查询接口和路由。Agent 的独立以太网适配器负责识别配置服务、绑定网口、写入与读回。Android 的 Ethernet 服务适配器随目标包校验部署，Linux 使用系统 NetworkManager。其中离线配置按物理接口身份定位，保存与接线激活分别处理。WLAN 适配器使用 NetworkManager 或 Android Wi-Fi 服务。密码经工具任务的独立输入传递，不进入可导出的参数、子进程命令行或复核记录。PWM 适配器通过内核 sysfs 申请通道，持有控制器目录句柄并在任务退出前清理。设备切换和异步库存结果由 UI 的会话代次校验。接口与权限边界见[工具箱契约](features/TOOLBOX.md)。
+
 Agent 默认只监听板端回环地址，桌面经当前设备的 ADB 动态转发连接。
 控制连接使用长度前缀帧和有输入限额的 UTF-8 JSON；串口使用独立数据连接，避免持续数据阻塞控制。
 字段、能力、会话与错误定义以 [AGENT_PROTOCOL_V1.md](AGENT_PROTOCOL_V1.md) 为准，不在本页复制协议。
@@ -122,7 +124,7 @@ Agent 默认只监听板端回环地址，桌面经当前设备的 ADB 动态转
 [ADR-0003](decisions/0003-stable-board-capabilities-and-providers.md)。
 
 Bundle v2 按用户空间选择 Android ARMv7/ARM64 或 Linux aarch64/glibc-2.31，
-每目标包含 Agent 与 iperf3 Runner，逐文件校验大小和 SHA-256。Runner 从 Agent 所在目录固定定位，
+每目标包含 Agent 与 iperf3 Runner，Android 包另含只读 DEX 适配器，全部文件逐项校验大小和 SHA-256。Runner 从 Agent 所在目录固定定位，
 不接受外部路径。AgentVersion 是需要升级的唯一版本标识，桌面版本独立。
 内核版本不是二进制目录维度，更换内核后仍需重验驱动、节点、termios、权限和安全策略。
 

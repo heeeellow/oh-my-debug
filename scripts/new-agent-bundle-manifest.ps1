@@ -59,6 +59,14 @@ function New-Package {
         size = [int64]$runner.Length
         sha256 = (Get-FileHash -LiteralPath $runnerPath -Algorithm SHA256).Hash.ToLowerInvariant()
     }
+    if ($Platform -eq 'android') {
+        $helper = Get-Item -LiteralPath (Join-Path $bundleRoot "$root/ethernet-settings.jar") -ErrorAction Stop
+        $package.files += [ordered]@{
+            path = 'ethernet-settings.jar'; role = 'ethernet_settings'; executable = $false
+            size = [int64]$helper.Length
+            sha256 = (Get-FileHash -LiteralPath $helper.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
     foreach ($key in $SpecificMetadata.Keys) {
         if ($key -ne 'id') { $package[$key] = $SpecificMetadata[$key] }
     }

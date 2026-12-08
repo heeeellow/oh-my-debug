@@ -76,7 +76,7 @@ foreach ($path in @('README.md', 'LICENSE', 'docs/USAGE.md', 'docs/DEVELOPMENT.m
 $agentPaths = @(Get-ChildItem -LiteralPath (Join-Path $root 'src/agent') -File |
     Where-Object { $_.Extension -in @('.cpp', '.h') -or $_.Name -eq 'CMakeLists.txt' } |
     ForEach-Object { 'src/agent/' + $_.Name })
-$agentPaths += @('src/core/protocol/agent_version.h', 'tests/agent/agent_service_test.cpp',
+$agentPaths += @('src/agent/android/EthernetSettings.java', 'src/agent/android/WifiTools.java', 'src/core/protocol/agent_version.h', 'tests/agent/agent_service_test.cpp',
                  'scripts/build-agent-matrix.ps1', 'docs/AGENT_PROTOCOL_V1.md')
 [void]$text.AppendLine(('  <Folder Name="/agent/" Id="{0}">' -f (Id 'solution/agent').Trim('{}').ToLowerInvariant()))
 foreach ($path in (Sorted $agentPaths)) {

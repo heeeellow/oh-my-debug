@@ -9,6 +9,7 @@ namespace testtools {
 struct RockchipGpioNumber { int bank = 0, offset = 0, number = 0; std::string name; };
 bool convertRockchipGpio(const std::string& input, RockchipGpioNumber& result, std::string& error);
 bool isToolCapability(const std::string& id);
+bool validWifiCredential(const std::string& security, const std::string& secret);
 bool validateToolArguments(const std::string& id, const JsonValue& arguments, std::string& error);
 bool onlyFields(const JsonValue& value, const std::vector<std::string>& fields);
 std::string jsonString(const JsonValue& value, const std::string& key, const std::string& fallback = {});

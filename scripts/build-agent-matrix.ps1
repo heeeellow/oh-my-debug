@@ -68,7 +68,7 @@ try {
     $sourceRoots = @('src\agent', 'src\core\protocol', 'src\core\support', 'src\core\toolbox')
     $sourceFiles = foreach ($sourceRoot in $sourceRoots) {
         Get-ChildItem -LiteralPath (Join-Path $repositoryRoot $sourceRoot) -Recurse -File |
-            Where-Object { $_.Extension -in @('.h', '.cpp') }
+            Where-Object { $_.Extension -in @('.h', '.cpp', '.java') }
     }
     $sourceFingerprintLines = foreach ($sourceFile in ($sourceFiles | Sort-Object FullName)) {
         $relative = $sourceFile.FullName.Substring($repositoryRoot.Length + 1).Replace('\', '/')

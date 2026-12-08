@@ -47,6 +47,7 @@ class SerialWorkspace final : public SerialEndpointWorkspace {
     void updateRouteSummary() override;
     bool handleReceiveEvent(QObject* watched, QEvent* event) override;
     void channelDisconnected(int index) override;
+    void interruptProbe(int index, const QString& reason);
     void sendFailed(int index) override;
     void displayGap(int index) override;
     void stopPageTasks() override;

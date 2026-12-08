@@ -22,36 +22,67 @@ JsonValue WindowsToolboxHost::interfaces()
     std::vector<unsigned char> buffer(size);
     ULONG status;
     for (int attempt = 0; attempt < 3; ++attempt) {
-        status = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+        status = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_INCLUDE_PREFIX,
             nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()), &size);
         if (status != ERROR_BUFFER_OVERFLOW) break;
         if (size > 1024 * 1024) return JsonValue::object({{"interfaces", JsonValue::array()}});
         buffer.resize(size);
     }
-    if (status != NO_ERROR) return JsonValue::object({{"interfaces", JsonValue::array()}});
+    if (status != NO_ERROR) return JsonValue::object({{"interfaces", JsonValue::array()}, {"error", JsonValue("Windows 网卡读取失败 " + std::to_string(status))}});
     const auto utf8 = [](const wchar_t* text) {
         if (!text) return std::string{};
         const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
         if (size <= 1) return std::string{};
         std::string value(size, '\0'); WideCharToMultiByte(CP_UTF8, 0, text, -1, value.data(), size, nullptr, nullptr); value.resize(size - 1); return value;
     };
+    auto ipv4Text = [](const sockaddr* address) -> std::string {
+        if (!address || address->sa_family != AF_INET) return {};
+        char text[INET_ADDRSTRLEN]{};
+        const auto* ip = reinterpret_cast<const sockaddr_in*>(address);
+        return InetNtopA(AF_INET, &ip->sin_addr, text, sizeof(text)) ? text : "";
+    };
+    MIB_IPFORWARD_TABLE2* routeTable = nullptr;
+    const auto routeStatus = GetIpForwardTable2(AF_INET, &routeTable);
     for (auto* adapter = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()); adapter; adapter = adapter->Next) {
         MIB_IF_ROW2 row{}; row.InterfaceLuid = adapter->Luid;
         const bool known = GetIfEntry2(&row) == NO_ERROR;
         const bool physical = adapter->IfType == IF_TYPE_ETHERNET_CSMACD && known && row.InterfaceAndOperStatusFlags.HardwareInterface;
-        JsonValue::Array addresses;
-        for (auto* address = adapter->FirstUnicastAddress; address; address = address->Next) {
-            if (address->Address.lpSockaddr->sa_family != AF_INET) continue;
-            char text[INET_ADDRSTRLEN]{};
-            const auto* ipv4 = reinterpret_cast<sockaddr_in*>(address->Address.lpSockaddr);
-            if (InetNtopA(AF_INET, const_cast<in_addr*>(&ipv4->sin_addr), text, sizeof(text))) addresses.push_back(JsonValue::string(text));
+        JsonValue::Array addresses, cidrs, gateways, dns, routes;
+        for (auto* record = adapter->FirstUnicastAddress; record; record = record->Next) {
+            const auto ip = ipv4Text(record->Address.lpSockaddr);
+            if (!ip.empty()) { addresses.emplace_back(ip); cidrs.emplace_back(ip + "/" + std::to_string(record->OnLinkPrefixLength)); }
+        }
+        for (auto* record = adapter->FirstGatewayAddress; record; record = record->Next) {
+            const auto ip = ipv4Text(record->Address.lpSockaddr);
+            if (!ip.empty()) gateways.emplace_back(ip);
+        }
+        for (auto* record = adapter->FirstDnsServerAddress; record; record = record->Next) {
+            const auto ip = ipv4Text(record->Address.lpSockaddr);
+            if (!ip.empty()) dns.emplace_back(ip);
+        }
+        MIB_IPINTERFACE_ROW interfaceRow{}; interfaceRow.Family = AF_INET; interfaceRow.InterfaceLuid = adapter->Luid;
+        const bool haveInterfaceMetric = GetIpInterfaceEntry(&interfaceRow) == NO_ERROR;
+        if (routeTable) for (ULONG i = 0; i < routeTable->NumEntries; ++i) {
+            const auto& route = routeTable->Table[i];
+            if (route.InterfaceIndex != adapter->IfIndex) continue;
+            const auto target = ipv4Text(reinterpret_cast<const sockaddr*>(&route.DestinationPrefix.Prefix));
+            const auto next = ipv4Text(reinterpret_cast<const sockaddr*>(&route.NextHop));
+            routes.emplace_back(target + "/" + std::to_string(route.DestinationPrefix.PrefixLength) +
+                (next == "0.0.0.0" ? "  直连" : "  via " + next) + (haveInterfaceMetric ? "  跃点数 " : "  路由度量 ") +
+                std::to_string(std::uint64_t(route.Metric) + (haveInterfaceMetric ? interfaceRow.Metric : 0)));
         }
         result.push_back(JsonValue::object({{"index", JsonValue::integer(adapter->IfIndex)},
             {"id", JsonValue::string(adapter->AdapterName)}, {"name", JsonValue::string(utf8(adapter->FriendlyName))},
+            {"loopback", JsonValue(adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK)}, {"wireless", JsonValue(adapter->IfType == IF_TYPE_IEEE80211)},
             {"ipv4", JsonValue::array(std::move(addresses))}, {"physical", JsonValue::boolean(physical)},
+            {"addresses", JsonValue::array(std::move(cidrs))}, {"gateways", JsonValue::array(std::move(gateways))},
+            {"dns", JsonValue::array(std::move(dns))}, {"routes", JsonValue::array(std::move(routes))},
+            {"route_error", JsonValue(routeStatus == NO_ERROR ? "" : "Windows 路由表读取失败")},
+            {"mode", JsonValue((adapter->Flags & IP_ADAPTER_DHCP_ENABLED) ? "dhcp" : "static")},
             {"up", JsonValue::boolean(adapter->OperStatus == IfOperStatusUp)},
             {"speed_bps", known ? JsonValue::integer(static_cast<std::int64_t>(row.TransmitLinkSpeed)) : JsonValue::null()}}));
     }
+    if (routeTable) FreeMibTable(routeTable);
 #endif
     return JsonValue::object({{"interfaces", JsonValue::array(std::move(result))}});
 }

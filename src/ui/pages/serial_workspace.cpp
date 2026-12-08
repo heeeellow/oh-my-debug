@@ -67,6 +67,35 @@ using namespace testtools;
 
 using namespace testtools::ui::serial;
 
+namespace {
+class SendFooter final : public QFrame {
+  public:
+    QHBoxLayout* format = new QHBoxLayout;
+    QHBoxLayout* actions = new QHBoxLayout;
+    explicit SendFooter(QWidget* parent) : QFrame(parent), rows_(new QBoxLayout(QBoxLayout::LeftToRight, this)) {
+        setObjectName(QStringLiteral("composerFooter"));
+        rows_->setContentsMargins(10, 5, 10, 5); rows_->setSpacing(6);
+        format->setSpacing(6); actions->setSpacing(6);
+        rows_->addLayout(format); rows_->addLayout(actions);
+    }
+    QSize minimumSizeHint() const override {
+        auto hint = QFrame::minimumSizeHint(); hint.setWidth(0); return hint;
+    }
+  protected:
+    bool event(QEvent* e) override {
+        if (e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest) {
+            const int available = width() - rows_->contentsMargins().left() - rows_->contentsMargins().right();
+            const bool wrap = format->sizeHint().width() + actions->sizeHint().width() + rows_->spacing() > available;
+            const auto direction = wrap ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+            if (rows_->direction() != direction) rows_->setDirection(direction);
+        }
+        return QFrame::event(e);
+    }
+  private:
+    QBoxLayout* rows_;
+};
+} // namespace
+
 SerialWorkspace::SerialWorkspace(QWidget* parent,
                                  std::shared_ptr<testtools::SerialPortClaims> claims)
     : SerialEndpointWorkspace(parent, 2, std::move(claims))
@@ -170,11 +199,7 @@ void SerialWorkspace::buildSendArea(int index,
     channel.sendEdit->installEventFilter(this);
     composerLayout->addWidget(channel.sendEdit);
 
-    auto* composerFooter = new QFrame(composerFrame);
-    composerFooter->setObjectName(QStringLiteral("composerFooter"));
-    auto* sendTools = new QHBoxLayout(composerFooter);
-    sendTools->setContentsMargins(10, 5, 10, 5);
-    sendTools->setSpacing(8);
+    auto* composerFooter = new SendFooter(composerFrame);
     channel.sendHexCheck = new QCheckBox(QStringLiteral("HEX 发送"), composerFooter);
     channel.lineEndingCombo = new QComboBox(composerFooter);
     channel.lineEndingCombo->addItems(
@@ -184,7 +209,7 @@ void SerialWorkspace::buildSendArea(int index,
             storedLineEndingIndex(atCommandLibrary_.lineEnding()));
     channel.lineEndingCombo->setToolTip(
         QStringLiteral("手动发送和文本快捷指令共用此行尾；切换端口不会改变选择。"));
-    channel.lineEndingCombo->setMinimumWidth(84);
+    channel.lineEndingCombo->setMinimumWidth(102);
 
     auto* endingLabel = new QLabel(QStringLiteral("行尾"), composerFooter);
     endingLabel->setObjectName(QStringLiteral("fieldLabel"));
@@ -232,14 +257,15 @@ void SerialWorkspace::buildSendArea(int index,
     channel.autoSendButton->setObjectName(QStringLiteral("clearButton"));
     channel.autoSendButton->setEnabled(false);
 
-    sendTools->addWidget(channel.sendHexCheck);
-    sendTools->addWidget(endingLabel);
-    sendTools->addWidget(channel.lineEndingCombo);
-    sendTools->addWidget(channel.sendShortcutHint);
-    sendTools->addStretch();
-    sendTools->addWidget(channel.clearSendButton);
-    sendTools->addWidget(channel.autoSendButton);
-    sendTools->addWidget(channel.sendButton);
+    composerFooter->format->addWidget(channel.sendHexCheck);
+    composerFooter->format->addWidget(endingLabel);
+    composerFooter->format->addWidget(channel.lineEndingCombo);
+    composerFooter->format->addWidget(channel.sendShortcutHint);
+    composerFooter->format->addStretch();
+    composerFooter->actions->addStretch();
+    composerFooter->actions->addWidget(channel.clearSendButton);
+    composerFooter->actions->addWidget(channel.autoSendButton);
+    composerFooter->actions->addWidget(channel.sendButton);
     composerLayout->addWidget(composerFooter);
 
     sendAreaLayout->addWidget(composerFrame);
@@ -816,7 +842,15 @@ void SerialWorkspace::updateRouteSummary()
         return QStringLiteral("%1 · %2").arg(type,
                                              port.isEmpty() ? QStringLiteral("未选择") : port);
     };
-    routeLabel_->setText(QStringLiteral("A  %1     ⇄     B  %2").arg(endpoint(0), endpoint(1)));
+    auto first = endpointSelection(0), second = endpointSelection(1);
+    first.active = second.active = true;
+    auto summary = QStringLiteral("A  %1     ⇄     B  %2").arg(endpoint(0), endpoint(1));
+    const auto conflict = testtools::SerialWorkspaceState::endpointConflict(first, second);
+    if (conflict == testtools::SerialEndpointConflict::SameResource)
+        summary += QStringLiteral("  ·  两个端点选择了同一串口");
+    else if (conflict == testtools::SerialEndpointConflict::AgentSingleSession)
+        summary += QStringLiteral("  ·  板端服务仅支持一路设备串口");
+    routeLabel_->setText(summary);
 }
 
 void SerialWorkspace::showStressDialog()
@@ -956,11 +990,23 @@ void SerialWorkspace::channelDisconnected(int index)
     stopAutoSend(index);
     if (linkVerifier_.stressRunning())
         stopStressTest(QStringLiteral("串口连接已断开"));
+    interruptProbe(index, QStringLiteral("已断开"));
+}
+void SerialWorkspace::interruptProbe(int index, const QString& reason)
+{
+    const auto probe = linkVerifier_.probe();
+    if (!probe.running) return;
     linkVerifier_.stopProbe();
+    testResultLabel_->setText(QStringLiteral("验证已中断 · 端点 %1 %2 · A→B %3 / B→A %4")
+        .arg(index == 0 ? "A" : "B", reason, probe.aToBPassed ? "PASS" : QStringLiteral("未完成"),
+             probe.bToAPassed ? "PASS" : QStringLiteral("未完成")));
+    setVisualRole(testResultLabel_, QStringLiteral("testStatusError"));
+    updateGlobalControls();
 }
 void SerialWorkspace::sendFailed(int index)
 {
     stopAutoSend(index, false);
+    interruptProbe(index, QStringLiteral("发送失败"));
     if (linkVerifier_.stressRunning())
         stopStressTest(QStringLiteral("可靠性压测发送失败"));
 }

@@ -164,7 +164,7 @@ $notices = [regex]::Replace($notices, '\[[^\]]+\]\(DEVELOPMENT.md#[^)]+\)', 'sou
 $toolboxHelpPath = Join-Path $stage 'docs/features/TOOLBOX.md'
 $toolboxHelp = [IO.File]::ReadAllText($toolboxHelpPath)
 $toolboxHelp = [regex]::Replace($toolboxHelp, '(?m)^\[返回产品说明\].*$', '[返回使用手册](../USAGE.md)')
-$toolboxHelp = [regex]::Replace($toolboxHelp, '(?s)本页是 GPIO 调试和网络测速的行为依据。最初方案及取舍见\s*\[ADR-0007\]\([^)]+\)，实际验证范围只记在 STATUS。', '本页说明 GPIO 调试和网络测速的操作效果、参数限制与处理方式。')
+$toolboxHelp = [regex]::Replace($toolboxHelp, '最初方案及取舍见\s*\[ADR-0007\]\([^)]+\)，实际验证范围只记在 STATUS。', '')
 [IO.File]::WriteAllText($toolboxHelpPath, $toolboxHelp, $utf8)
 $releaseNotePath = Join-Path $stage "docs/releases/$version.md"
 $releaseNote = [IO.File]::ReadAllText($releaseNotePath).Replace(' · [验证与交付状态](../STATUS.md)', '')

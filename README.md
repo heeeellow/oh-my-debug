@@ -3,9 +3,9 @@
 用于开发板日常调试的 Windows 工具，集成串口收发、Debug 终端、ADB 文件管理、Android 投屏和测试工具箱。
 适合查看启动日志、调试串口协议、传送文件，以及通过 Shell 检查设备状态。
 
-[下载 Windows x64 便携包](https://github.com/heeeellow/oh-my-debug/releases/download/v0.18.1/OhMyDebug-0.18.1-windows-x64.zip) · [SHA-256 校验文件](https://github.com/heeeellow/oh-my-debug/releases/download/v0.18.1/OhMyDebug-0.18.1-windows-x64.zip.sha256) · [Release 页面](https://github.com/heeeellow/oh-my-debug/releases/tag/v0.18.1)
+[下载 0.20.0 Windows x64 便携包](https://github.com/heeeellow/oh-my-debug/releases/download/v0.20.0/OhMyDebug-0.20.0-windows-x64.zip) · [SHA-256 校验文件](https://github.com/heeeellow/oh-my-debug/releases/download/v0.20.0/OhMyDebug-0.20.0-windows-x64.zip.sha256) · [Release 页面](https://github.com/heeeellow/oh-my-debug/releases/tag/v0.20.0)
 
-[使用手册](docs/USAGE.md) · [开发手册](docs/DEVELOPMENT.md) · [项目状态](docs/STATUS.md) · [0.18.1 更新说明](docs/releases/0.18.1.md)
+[使用手册](docs/USAGE.md) · [开发手册](docs/DEVELOPMENT.md) · [项目状态](docs/STATUS.md) · [0.20.0 更新说明](docs/releases/0.20.0.md)
 
 ## 功能
 
@@ -15,7 +15,9 @@
 - **ADB 调试**：文件和文件夹上传下载、独立 Shell、Logcat/dmesg 导出、Root/Remount 和重启。
 - **Android 投屏**：查看和控制设备屏幕，保存截图。
 - **板端服务**：操作开发板上的串口，读取系统、内存和存储信息。
-- **工具箱**：GPIO 管脚号双向换算、占用查看、读取、输出保持、单次脉冲与输入监听；自动使用已适配的设备控制接口读取与设置；指定以太网接口进行 TCP/UDP 单向或顺序双向测速，分别显示双向曲线并导出报告。
+- **GPIO 调试**支持管脚号换算、占用查看、读取、保持输出、脉冲和输入监听。
+- **网络工具**可查看电脑和开发板的网口、网关与路由。板端支持未接网线时预设固定 IPv4、恢复 DHCP，以及开启 WLAN、扫描和连接热点。有线 TCP/UDP 测速保留双向曲线和报告。
+- **PWM 调试**可查看板端控制器、通道和占用者，按频率、占空比和时长输出，支持提前停止。
 
 ## 支持环境
 
@@ -38,7 +40,7 @@
 
 Linux 自动部署使用 root adbd，并需要 `/opt`、`/run`、`/var/log` 的写入权限。
 自定义固件请核对 CPU 架构、libc 和 adbd 配置。
-GPIO 需内核字符设备接口及访问权限；设备提供的扩展控制接口需匹配支持的驱动与节点格式，详见[工具箱契约](docs/features/TOOLBOX.md)。网络测速需要两端可用的以太网接口和 IPv4 地址。
+GPIO 需内核字符设备接口及访问权限；设备提供的扩展控制接口需匹配支持的驱动与节点格式，详见[工具箱契约](docs/features/TOOLBOX.md)。网络设置使用板端系统服务。电脑端只读，测速需要两端可用的以太网和 IPv4。PWM 输出需要内核提供可申请的通道及相应权限。
 构建支持与实机验证分开记录，见 [项目状态](docs/STATUS.md)。
 
 ## 开始使用
@@ -50,7 +52,7 @@ GPIO 需内核字符设备接口及访问权限；设备提供的扩展控制接
 - **使用 Debug Shell**：进入“串口调试 → 串口终端”，连接后直接在终端中输入。
 - **使用 ADB**：连接 USB 并完成授权，在顶部设备栏选择设备，再进入“ADB 调试”。
 - **使用设备串口或查看板卡信息**：选中 ADB 设备后，点击顶部“连接服务”。
-- **使用测试工具**：连接服务后进入“工具箱 → GPIO 调试 / 网络测速”，选择引脚或两端网口后操作。
+- **使用测试工具**：连接服务后进入“工具箱 → GPIO 调试 / PWM 调试 / 网络工具”，选择对应引脚、通道或网口。
 
 首次连接、日志录制、文件收发和常见问题的详细步骤见 [使用手册](docs/USAGE.md)。
 

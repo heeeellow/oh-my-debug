@@ -1,3 +1,7 @@
+#include <QtWidgets/QTabWidget>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QPlainTextEdit>
+#include <mutex>
 #include "ui/pages/toolbox_workspace.h"
 #include "application/toolbox/toolbox_service.h"
 #include "core/toolbox/toolbox_contract.h"
@@ -42,6 +46,10 @@ bool waitFor(const std::function<bool()>& condition, int timeout = 5000)
 struct Backend {
     std::atomic_bool ethernet{false}, clientDone{false}, gpioUnavailable{false}, noAddress{false}, externallyClaimed{false};
     std::atomic_bool boardAvailable{false}, boardWritable{true};
+    std::mutex profileMutex;
+    JsonValue profile = JsonValue::object({{"mode", JsonValue("dhcp")}, {"profile", JsonValue("android-ethernet")}});
+    std::atomic_bool settingsDenied{false}, disconnectedEthernet{false}, cableAttached{false};
+    std::atomic_bool wifiOn{false}, joined{false}, wifiHasAddress{false}, credentialMatched{false}, offlineEditable{false};
     int boardLevel = 0;
     JsonValue arguments = JsonValue::object();
     std::atomic<int> starts{0};
@@ -82,18 +90,64 @@ class Connection final : public IAgentConnection {
                 {"writable", JsonValue::boolean(!i && backend->boardWritable)}, {"value_semantics", JsonValue::string("physical")},
                 {"reason", JsonValue::string(i ? "该用途节点当前仅提供读取" : backend->boardWritable ? "" : "接口访问权限不足")}}));
             result = JsonValue::object({{"schema", JsonValue::string("gpio.board.inventory/v1")}, {"endpoints", JsonValue::array(std::move(endpoints))}});
+        } else if (method == "pwm.channel.list") {
+            JsonValue::Array channels;
+            for (int i=0;i<2;++i) channels.push_back(JsonValue::object({
+                {"name",JsonValue(i ? "backlight" : "PWM 0")},{"chip",JsonValue("pwmchip0")},{"controller",JsonValue("platform/pwm0")},
+                {"channel",JsonValue(i)},{"available",JsonValue(!i)},{"reason",JsonValue(i ? "backlight" : "")}}));
+            result=JsonValue::object({{"schema",JsonValue("pwm.inventory/v1")},{"channels",JsonValue::array(std::move(channels))}});
+        } else if (method == "wlan.status") {
+            auto ap=JsonValue::object({{"ssid",JsonValue("Bench 5G")},{"bssid",JsonValue("02:00:00:00:00:22")},
+                {"frequency",JsonValue("5180 MHz")},{"signal",JsonValue("-53 dBm")},{"security",JsonValue("wpa2")}});
+            result=JsonValue::object({{"schema",JsonValue("wlan.status/v1")},{"radio",JsonValue(backend->wifiOn.load())},
+                {"interface",JsonValue("wlan0")},{"interfaces",JsonValue::array({JsonValue("wlan0")})},
+                {"associated",JsonValue(backend->joined.load())},{"bssid",JsonValue(backend->joined ? "02:00:00:00:00:22" : "")},{"ssid",JsonValue("Bench 5G")},{"ipv4",backend->wifiHasAddress ? JsonValue::array({JsonValue("192.0.2.78/24")}) : JsonValue::array()},
+                {"aps",backend->wifiOn ? JsonValue::array({ap}) : JsonValue::array()}});
         } else if (method == "network.interface.list") {
             JsonValue::Array interfaces;
-            if (backend->ethernet) interfaces.push_back(JsonValue::object({{"id", JsonValue::string("eth0")}, {"up", JsonValue::boolean(true)},
+            if (backend->disconnectedEthernet) interfaces.push_back(JsonValue::object({
+                {"id", JsonValue("eth-down")}, {"index", JsonValue(3)}, {"mac",JsonValue("02:10:00:00:00:03")}, {"physical", JsonValue(true)},
+                {"up", JsonValue(true)}, {"operstate", JsonValue(backend->cableAttached ? "up" : "down")},
+                {"ipv4", backend->cableAttached ? JsonValue::array({JsonValue("192.0.2.43")}) : JsonValue::array()}}));
+            if (backend->ethernet) interfaces.push_back(JsonValue::object({{"id", JsonValue::string("eth0")}, {"index", JsonValue(2)}, {"mac", JsonValue("02:10:00:00:00:01")}, {"up", JsonValue::boolean(true)},
                 {"physical", JsonValue::boolean(true)}, {"operstate", JsonValue::string("up")}, {"speed_mbps", JsonValue::integer(1000)},
                 {"ipv4", backend->noAddress ? JsonValue::array() : JsonValue::array({JsonValue::string("192.0.2.2")})}}));
             result = JsonValue::object({{"schema", JsonValue::string("network.inventory/v1")}, {"interfaces", JsonValue::array(std::move(interfaces))}});
+        } else if (method == "network.interface.details") {
+            std::lock_guard<std::mutex> lock(backend->profileMutex);
+            const auto name = jsonString(params, "interface");
+            result = JsonValue::object({{"schema", JsonValue("network.interface.details/v1")}, {"interface", JsonValue(name)},
+                {"routes", JsonValue::array()}, {"gateways", JsonValue::array()}});
+            if (name == "eth-down" && backend->offlineEditable && jsonString(backend->profile,"mode")=="static") {
+                result.objectItems()["settings"]=backend->profile;
+                result.objectItems()["settings"].objectItems()["active"]=JsonValue(backend->cableAttached.load());
+            } else if (name == "eth-down" && backend->offlineEditable) result.objectItems()["settings"] = JsonValue::object({
+                {"profile",JsonValue("new-ethernet")},{"mode",JsonValue("unconfigured")},{"active",JsonValue(false)}});
+            else if (name == "eth-down") result.objectItems()["settings_error"] = JsonValue("没有活动配置");
+            else {
+                result.objectItems()["routes"] = JsonValue::array({JsonValue("default via 192.0.2.1 table 101")});
+                result.objectItems()["gateways"] = JsonValue::array({JsonValue("192.0.2.1")});
+                if (backend->settingsDenied) result.objectItems()["settings_error"] = JsonValue("Ethernet service denied access");
+                else result.objectItems()["settings"] = backend->profile;
+            }
         } else if (method == "toolbox.prepare") result = JsonValue::object({{"operation_id", JsonValue::string("op-" + std::to_string(backend->starts + 1))}, {"instance_id", JsonValue::string(std::string(32, 'a'))}});
         else if (method == "job.start" || method == "job.progress" || method == "job.cancel") {
             if (method == "job.start") {
                 backend->capability = jsonString(params, "capability_id"); backend->operation = jsonString(params, "operation_id");
                 backend->job = "job-" + std::to_string(++backend->starts); backend->clientDone = false;
                 backend->arguments = *params.find("arguments");
+                if (backend->capability=="wlan.radio") backend->wifiOn=jsonBoolean(backend->arguments,"enabled");
+                if (backend->capability=="wlan.connect") {
+                    backend->credentialMatched=jsonString(params,"credential")=="fixture-network-key";
+                    backend->joined=backend->credentialMatched.load();
+                }
+                if (backend->capability=="wlan.disconnect") backend->joined=false;
+                if (backend->capability == "network.ipv4.configure") {
+                    std::lock_guard<std::mutex> lock(backend->profileMutex);
+                    backend->profile = backend->arguments;
+                    if (jsonString(backend->profile, "mode") == "static") backend->profile.objectItems()["cidr"] =
+                        JsonValue(jsonString(backend->profile, "address") + "/" + std::to_string(jsonInteger(backend->profile, "prefix")));
+                }
                 if (backend->capability == "gpio.board.set") backend->boardLevel = static_cast<int>(jsonInteger(backend->arguments, "level"));
             }
             const bool active = backend->capability == "network.iperf3.server" && !backend->clientDone;
@@ -132,10 +186,148 @@ class Host final : public IToolboxHost {
     }
 };
 }
+static void checkNetworkSettings(const QString& output)
+{
+    auto backend = std::make_shared<Backend>(); backend->ethernet = true; backend->disconnectedEthernet = true;
+    auto service = std::make_shared<ToolboxService>(std::make_shared<Host>(backend));
+    QWidget parent;
+    ToolboxWorkspace workspace(&parent, service);
+    auto* page = workspace.networkPage(); page->resize(900, 510); workspace.gpioPage()->hide(); parent.show(); page->show();
+    workspace.setVisible(false, true);
+    auto* interfaces = page->findChild<QComboBox*>("networkInfoInterface");
+    auto* source = page->findChild<QComboBox*>("networkInfoSource");
+    auto* edit = page->findChild<QPushButton*>("networkEditIpv4");
+    auto* routes = page->findChild<QPlainTextEdit*>("networkInfoRoutes");
+    check(waitFor([&] { return interfaces->count() && source->currentIndex() == 1; }) && edit->isHidden(), "offline PC view missing or writable");
+    check(!page->findChild<QComboBox*>("networkBoardInterface")->isEnabled(), "offline speed address picker enabled");
+    workspace.setTarget({"settings-board", "device", "Fixture"});
+    ToolboxSession session{"settings-board", 1, [backend](std::string&) { return std::make_shared<Connection>(backend); }};
+    workspace.setSession(session, {"toolbox.v1", "network.interface.details", "network.ipv4.configure"});
+    check(waitFor([&] { return edit->isEnabled() && routes->toPlainText().contains("table 101"); }), "board interface routes or write gate missing");
+    auto* refresh = page->findChild<QPushButton*>("networkInfoRefresh");
+    const int unplugged = interfaces->findData("eth-down");
+    check(unplugged == 0 && interfaces->itemText(unplugged).contains("链路未就绪") && interfaces->currentData() == "eth0",
+          "an administratively enabled port without carrier displaced the connected Ethernet port");
+    interfaces->setCurrentIndex(unplugged);
+    check(waitFor([&] { return refresh->isEnabled() && !edit->isEnabled(); }), "disconnected Ethernet interface could not be inspected");
+    refresh->click();
+    check(waitFor([&] { return refresh->isEnabled() && interfaces->currentData() == "eth-down"; }), "refresh replaced an explicit interface selection");
+    interfaces->setCurrentIndex(interfaces->findData("eth0"));
+    check(waitFor([&] { return edit->isEnabled(); }), "connected interface settings missing after reselecting");
+    check(backend->starts == 0, "opening network tools started a board job");
+    check(page->grab().save(output + "/network-board-overview.png"), "board overview snapshot failed");
+    for (const bool fixed : {true, false}) {
+        bool invalidBlocked = !fixed;
+        QTimer::singleShot(0, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()); if (!dialog) return;
+            auto* mode = dialog->findChild<QComboBox*>("networkAddressMode");
+            auto* submit = dialog->findChild<QPushButton*>("networkConfirmIpv4");
+            mode->setCurrentIndex(fixed ? 1 : 0);
+            if (fixed) {
+                auto* address = dialog->findChild<QLineEdit*>("networkFixedAddress");
+                address->setText("192.0.2.999"); submit->click();
+                invalidBlocked = dialog->isVisible() && backend->starts == 0;
+                address->setText("192.0.2.50");
+                dialog->grab().save(output + "/network-static-form.png");
+            }
+            submit->click();
+            if (dialog->isVisible()) dialog->reject();
+        });
+        edit->click();
+        check(invalidBlocked, "invalid IP was submitted");
+        check(waitFor([&] { return backend->starts == (fixed ? 1 : 2) && !service->snapshot().active &&
+            edit->isEnabled() && page->findChild<QLabel*>("networkConfigResult")->isVisible(); }), "configuration did not finish or reread");
+        std::lock_guard<std::mutex> lock(backend->profileMutex);
+        check(jsonString(backend->profile, "interface") == "eth0" && jsonString(backend->profile, "mode") == (fixed ? "static" : "dhcp"),
+              "configuration targeted wrong interface or mode");
+        check(fixed ? jsonString(backend->profile, "cidr") == "192.0.2.50/24" : !backend->profile.find("address"),
+              "static address or clean DHCP request incorrect");
+    }
+    backend->settingsDenied = true; page->findChild<QPushButton*>("networkInfoRefresh")->click();
+    check(waitFor([&] { return !edit->isEnabled() && routes->toPlainText().contains("table 101"); }), "unavailable provider prevented routing read or allowed write");
+    source->setCurrentIndex(1);
+    check(waitFor([&] { return interfaces->currentText() == "Fixture Ethernet"; }) && !edit->isEnabled(), "PC source accepted a board write");
+    bool drained = false; QObject::connect(&workspace, &ToolboxWorkspace::shutdownFinished, [&] { drained = true; });
+    workspace.shutdown(); check(waitFor([&] { return drained; }), "network settings workers did not drain");
+}
+
+static void checkBoardTools(const QString& output)
+{
+    auto backend=std::make_shared<Backend>();
+    backend->disconnectedEthernet=true; backend->offlineEditable=true;
+    auto service=std::make_shared<ToolboxService>(std::make_shared<Host>(backend));
+    QWidget parent; ToolboxWorkspace workspace(&parent,service);
+    auto* network=qobject_cast<QTabWidget*>(workspace.networkPage()); auto* pwm=workspace.pwmPage();
+    workspace.gpioPage()->hide(); pwm->hide(); network->resize(910,535); network->show(); parent.show();
+    ToolboxSession session{"bench-board",1,[backend](std::string&) {return std::make_shared<Connection>(backend);}};
+    workspace.setTarget({"bench-board","device","Fixture"});
+    workspace.setSession(session,{"toolbox.v1","network.interface.details","network.ipv4.configure","wlan.status","wlan.radio","wlan.scan","wlan.connect","wlan.disconnect","pwm.channel.list","pwm.output"});
+    workspace.setVisible(false,true);
+    auto* edit=network->findChild<QPushButton*>("networkEditIpv4");
+    check(waitFor([&]{return edit->isEnabled();}),"no offline IP editor");
+    QTimer::singleShot(0,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()); if (!dialog) return;
+        auto* ip=dialog->findChild<QLineEdit*>("networkFixedAddress"); ip->setText("192.0.2.43");
+        check(dialog->grab().save(output+"/ethernet-offline-form.png"), "offline IP form screenshot failed");
+        dialog->findChild<QPushButton*>("networkConfirmIpv4")->click(); if (dialog->isVisible()) dialog->reject();
+    }); edit->click();
+    check(waitFor([&]{return backend->starts==1 && !service->snapshot().active;}) &&
+        jsonString(service->snapshot().report,"capability")=="network.ipv4.configure","offline preset did not use board task");
+    auto* wired = network->findChild<QPushButton*>("networkTestSelected");
+    check(waitFor([&]{return edit->isEnabled();}) && !wired->isEnabled(), "unplugged preset appeared active");
+    backend->cableAttached = true;
+    check(waitFor([&]{return wired->isEnabled();}, 7500) && backend->starts == 1,
+          "cable insertion did not update the overview without another configuration write");
+    wired->click();
+    auto* speedPort = network->findChild<QComboBox*>("networkBoardInterface");
+    check(waitFor([&]{return network->currentIndex()==2 && speedPort->currentData().toString().contains("eth-down") &&
+                            speedPort->currentData().toString().contains("192.0.2.43");}) && backend->starts==1,
+          "wired shortcut lost the selected interface/address or started traffic");
+    network->setCurrentIndex(1);
+    auto* radio=network->findChild<QPushButton*>("wlanRadio"); auto* join=network->findChild<QPushButton*>("wlanJoin");
+    auto* aps=network->findChild<QTreeWidget*>("wlanHotspots");
+    check(waitFor([&]{return radio->isEnabled();}) && !join->isEnabled() && backend->starts==1,"opening WLAN wrote a setting");
+    radio->click();
+    check(waitFor([&]{return aps->topLevelItemCount()==1 && radio->isEnabled();}),"radio did not refresh hotspots");
+    network->findChild<QPushButton*>("wlanScan")->click();
+    check(waitFor([&]{return backend->starts==3 && radio->isEnabled();}),"explicit scan unavailable");
+    aps->setCurrentItem(aps->topLevelItem(0));
+    bool rejected=false;
+    QTimer::singleShot(0,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()); if (!dialog) return;
+        auto* key=dialog->findChild<QLineEdit*>("wlanPassword"); auto* ok=dialog->findChild<QPushButton*>("wlanConfirm");
+        key->setText("short"); rejected=!ok->isEnabled() && key->echoMode()==QLineEdit::Password;
+        key->setText("fixture-network-key"); ok->click();
+    }); join->click();
+    check(rejected && waitFor([&]{return backend->joined && network->findChild<QLabel*>("wlanSummary")->text().contains("等待 IPv4");}),"WLAN join or DHCP feedback missing");
+    check(backend->credentialMatched && serializeJson(service->snapshot().report).find("fixture-network-key")==std::string::npos,"WLAN credential escaped into report");
+    backend->wifiHasAddress = true;
+    check(waitFor([&]{return network->findChild<QLabel*>("wlanSummary")->text().contains("192.0.2.78");}, 8500),
+          "visible WLAN page did not refresh a newly assigned DHCP address");
+    check(backend->starts == 4 && !join->isEnabled(), "passive refresh submitted a job or offered to rejoin the current hotspot");
+    check(network->grab().save(output+"/wlan-connected.png"), "WLAN screenshot failed");
+    network->findChild<QPushButton*>("wlanDisconnect")->click();
+    check(waitFor([&]{return !backend->joined && radio->isEnabled();}),"disconnect did not refresh");
+    network->hide(); pwm->resize(910,535); pwm->show(); workspace.setVisible(false,false,true);
+    auto* table=pwm->findChild<QTreeWidget*>("pwmChannels"); auto* start=pwm->findChild<QPushButton*>("pwmStart");
+    check(waitFor([&]{return table->topLevelItemCount()==2;}) && backend->starts==5,"opening PWM touched an output");
+    table->setCurrentItem(table->topLevelItem(1)); check(!start->isEnabled(),"claimed PWM channel enabled");
+    table->setCurrentItem(table->topLevelItem(0)); pwm->findChild<QDoubleSpinBox*>("pwmDuty")->setValue(25);
+    check(pwm->grab().save(output+"/pwm-channels.png"), "PWM screenshot failed");
+    QTimer::singleShot(0,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if(box) box->reject();});
+    start->click(); check(backend->starts==5,"cancelled PWM confirmation wrote");
+    QTimer::singleShot(0,[]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if(box)
+        for(auto* b:box->buttons()) if(box->buttonRole(b)==QMessageBox::AcceptRole){ b->click(); break; }});
+    start->click();
+    check(waitFor([&]{return backend->starts==6 && !service->snapshot().active;}) && jsonInteger(backend->arguments,"duty_permille")==250,"PWM output parameters missing");
+    bool drained=false; QObject::connect(&workspace,&ToolboxWorkspace::shutdownFinished,[&]{drained=true;});
+    workspace.shutdown(); check(waitFor([&]{return drained;}),"new toolbox workers did not shut down");
+}
+
 int liveNetworkCheck(const QString& serial, int port, const QString& runtime, const QString& output, bool inspectOnly)
 {
     auto service = std::make_shared<ToolboxService>(AgentConnectionService::createToolboxHost(runtime.toUtf8().toStdString()));
-    QWidget owner; ToolboxWorkspace workspace(&owner, service); auto* page = workspace.networkPage();
+    QWidget owner; ToolboxWorkspace workspace(&owner, service); auto* page = workspace.networkPage(); qobject_cast<QTabWidget*>(page)->setCurrentIndex(2);
     owner.resize(1200, 760); workspace.gpioPage()->hide(); page->resize(owner.size()); owner.show(); page->show();
     workspace.setTarget({serial.toStdString(), "device", "MTB-720"});
     ToolboxSession session; session.serial = serial.toStdString(); session.generation = 1;
@@ -261,9 +453,11 @@ int main(int argc, char** argv)
             plot.findChild<QCheckBox*>("networkPlotZoom")->setChecked(true); QTest::qWait(20); check(plot.grab().save(QString::fromUtf8(argv[3]) + ".zoom.png"), "zoom report chart save failed");
             return 0;
         }
+        checkNetworkSettings(output);
+        checkBoardTools(output);
         auto backend = std::make_shared<Backend>(); auto service = std::make_shared<ToolboxService>(std::make_shared<Host>(backend));
         QWidget owner; ToolboxWorkspace workspace(&owner, service);
-        auto* gpio = workspace.gpioPage(); auto* network = workspace.networkPage();
+        auto* gpio = workspace.gpioPage(); auto* network = workspace.networkPage(); qobject_cast<QTabWidget*>(network)->setCurrentIndex(2);
         check(!gpio->findChild<QComboBox*>("gpioSource"), "GPIO requires choosing an access source");
         owner.resize(1140, 630); gpio->resize(1140, 630); network->resize(1140, 630);
         network->hide(); owner.show();

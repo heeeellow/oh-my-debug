@@ -4,6 +4,7 @@
 #include "core/protocol/agent_connection.h"
 #include "core/toolbox/toolbox_host.h"
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -27,7 +28,7 @@ class AgentConnectionService {
   public:
     using ProgressCallback = std::function<void(const std::string&)>;
 
-    static std::shared_ptr<IAgentConnection> createClient();
+    static std::shared_ptr<IAgentConnection> createClient(std::chrono::milliseconds timeout = std::chrono::seconds(5));
     static std::shared_ptr<IToolboxHost> createToolboxHost(const std::string& applicationDirectory);
     static bool checkConnection(std::uint16_t localPort, std::string& error);
     static AgentConnectionResult connectDevice(const std::string& serial,

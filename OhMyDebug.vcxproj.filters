@@ -97,12 +97,16 @@
     <ClCompile Include="src\main.cpp"><Filter>src</Filter></ClCompile>
     <ClCompile Include="src\ui\icons.cpp"><Filter>src\ui</Filter></ClCompile>
     <ClCompile Include="src\ui\main_window.cpp"><Filter>src\ui</Filter></ClCompile>
+    <ClCompile Include="src\ui\pages\board_tool_page.cpp"><Filter>src\ui\pages</Filter></ClCompile>
     <ClCompile Include="src\ui\pages\file_transfer_workspace.cpp"><Filter>src\ui\pages</Filter></ClCompile>
+    <ClCompile Include="src\ui\pages\network_overview.cpp"><Filter>src\ui\pages</Filter></ClCompile>
+    <ClCompile Include="src\ui\pages\pwm_page.cpp"><Filter>src\ui\pages</Filter></ClCompile>
     <ClCompile Include="src\ui\pages\serial_endpoint_workspace.cpp"><Filter>src\ui\pages</Filter></ClCompile>
     <ClCompile Include="src\ui\pages\serial_terminal_workspace.cpp"><Filter>src\ui\pages</Filter></ClCompile>
     <ClCompile Include="src\ui\pages\serial_workspace.cpp"><Filter>src\ui\pages</Filter></ClCompile>
     <ClCompile Include="src\ui\pages\toolbox_pages.cpp"><Filter>src\ui\pages</Filter></ClCompile>
     <ClCompile Include="src\ui\pages\toolbox_workspace.cpp"><Filter>src\ui\pages</Filter></ClCompile>
+    <ClCompile Include="src\ui\pages\wlan_page.cpp"><Filter>src\ui\pages</Filter></ClCompile>
     <ClCompile Include="src\ui\screen_mirror_panel.cpp"><Filter>src\ui</Filter></ClCompile>
     <ClCompile Include="src\ui\theme.cpp"><Filter>src\ui</Filter></ClCompile>
     <ClCompile Include="src\ui\widgets\at_command_dialog.cpp"><Filter>src\ui\widgets</Filter></ClCompile>
@@ -194,6 +198,10 @@
     <ClInclude Include="src\core\toolbox\toolbox_host.h"><Filter>src\core\toolbox</Filter></ClInclude>
     <ClInclude Include="src\diagnostics\self_test.h"><Filter>src\diagnostics</Filter></ClInclude>
     <ClInclude Include="src\ui\icons.h"><Filter>src\ui</Filter></ClInclude>
+    <ClInclude Include="src\ui\pages\board_tool_page.h"><Filter>src\ui\pages</Filter></ClInclude>
+    <ClInclude Include="src\ui\pages\network_overview.h"><Filter>src\ui\pages</Filter></ClInclude>
+    <ClInclude Include="src\ui\pages\pwm_page.h"><Filter>src\ui\pages</Filter></ClInclude>
+    <ClInclude Include="src\ui\pages\wlan_page.h"><Filter>src\ui\pages</Filter></ClInclude>
     <ClInclude Include="src\ui\theme.h"><Filter>src\ui</Filter></ClInclude>
     <ClInclude Include="src\ui\widgets\at_command_dialog.h"><Filter>src\ui\widgets</Filter></ClInclude>
     <ClInclude Include="src\ui\widgets\file_icon_provider.h"><Filter>src\ui\widgets</Filter></ClInclude>

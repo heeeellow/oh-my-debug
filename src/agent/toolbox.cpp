@@ -57,6 +57,7 @@ bool ToolContext::appendEvent(JsonValue event)
 void ToolContext::finish(const BoardTestJobSnapshot& value)
 {
     std::lock_guard<std::mutex> lock(mutex);
+    wifiCredential.clear();
     terminal = value; finished = true;
     stage = value.state == BoardTestJobState::succeeded ? "completed" : stateName(value.state);
 }
@@ -67,7 +68,7 @@ ToolboxAgent::ToolboxAgent(BoardTestJobManager& jobs, std::shared_ptr<IToolboxPl
 bool ToolboxAgent::handles(const std::string& method, const JsonValue& params) const
 {
     if (method.rfind("toolbox.", 0) == 0 || method == "gpio.chip.list" || method == "gpio.board.list" ||
-        method == "network.interface.list" || method == "job.progress" ||
+        method == "wlan.status" || method == "pwm.channel.list" || method == "network.interface.list" || method == "network.interface.details" || method == "job.progress" ||
         method == "job.renew" || method == "gpio.hold.extend") return true;
     if (method == "job.start") return isToolCapability(jsonString(params, "capability_id"));
     if (method != "job.cancel") return false;
@@ -82,17 +83,31 @@ std::vector<BoardCapabilityDefinition> ToolboxAgent::capabilities() const
 {
     std::vector<BoardCapabilityDefinition> result;
     for (const std::string id : {"toolbox.v1", "gpio.chip.list", "gpio.board.list", "gpio.board.read", "gpio.board.set", "network.interface.list", "gpio.pin.read",
-                                "gpio.pin.write", "gpio.pin.pulse", "gpio.edge.monitor", "network.iperf3.server"}) {
+                                "gpio.pin.write", "gpio.pin.pulse", "gpio.edge.monitor", "network.iperf3.server", "network.interface.details", "network.ipv4.configure",
+                                "wlan.status", "wlan.radio", "wlan.scan", "wlan.connect", "wlan.disconnect", "pwm.channel.list", "pwm.output"}) {
         if (id == "network.iperf3.server" && !platform_->hasRunner()) continue;
+        if (id == "network.ipv4.configure" && !platform_->hasNetworkSettings()) continue;
+        if (id.rfind("wlan.", 0) == 0 && !platform_->hasWifi()) continue;
+        if (id.rfind("pwm.", 0) == 0 && !platform_->hasPwm()) continue;
         BoardCapabilityDefinition definition;
         definition.id = id; definition.name = id; definition.observationSchema = id + "/v1";
         definition.provider = {id.rfind("gpio.board.", 0) == 0 ? "sdk_bsp" : id == "network.iperf3.server" ? "runner_pack" : "agent_native", "toolbox_native", 1};
-        definition.risks = {id == "network.iperf3.server" ? "network_load" :
+        definition.risks = {id == "pwm.output" ? "hardware_control" : id == "wlan.scan" ? "wireless_scan" :
+            (id == "wlan.radio" || id == "wlan.connect" || id == "wlan.disconnect" || id == "network.ipv4.configure") ? "network_configuration" : id == "network.iperf3.server" ? "network_load" :
             (id == "gpio.pin.write" || id == "gpio.pin.pulse" || id == "gpio.edge.monitor" || id == "gpio.board.set") ? "hardware_control" : "read_only"};
         definition.resources = {isToolCapability(id) ? "toolbox.task" : "toolbox.inventory"};
+        if (id == "pwm.output") definition.resources.push_back("pwm.channel");
+        if (id == "network.ipv4.configure" || id.rfind("wlan.", 0) == 0) definition.resources.push_back("network.interface");
         definition.supportsCancel = isToolCapability(id); definition.defaultTimeoutMs = 320000;
-        definition.recovery = id == "gpio.board.set" ? "Board GPIO settings persist after task completion; no automatic restoration." :
+        definition.recovery = id == "network.ipv4.configure" ? "A saved Ethernet profile persists after cancellation or disconnect. Read it back before retrying." : id == "gpio.board.set" ? "Board GPIO settings persist after task completion; no automatic restoration." :
             "Lease expiry closes owned handles and processes; electrical state after release is not guaranteed.";
+        if (id.rfind("wlan.", 0) == 0) {
+            definition.defaultTimeoutMs = 55000;
+            definition.recovery = "Read wireless state again after cancellation. System radio and association changes may persist.";
+        } else if (id == "pwm.output") {
+            definition.defaultTimeoutMs = 304000;
+            definition.recovery = "Disable and release only the PWM channel acquired by this job on stop or lease expiry.";
+        }
         result.push_back(std::move(definition));
     }
     return result;
@@ -162,6 +177,23 @@ ToolReply ToolboxAgent::handle(const std::string& method, const JsonValue& param
             return success(platform_->gpioInventory(jsonString(params, "chip"), jsonInteger(params, "cursor"),
                 static_cast<int>(jsonInteger(params, "limit", 128))));
         }
+        if (method == "pwm.channel.list") {
+            if (!onlyFields(params, {})) return failure("invalid_params", "PWM 枚举无需参数");
+            return success(platform_->pwmInventory());
+        }
+        if (method == "wlan.status") {
+            auto iface = jsonString(params, "interface");
+            if (!onlyFields(params, {"interface"}) || (params.find("interface") && (!validInterfaceName(iface) || iface.front() == '-')))
+                return failure("invalid_params", "无线接口无效");
+            if (!platform_->hasWifi()) return failure("capability_unavailable", "缺少 WLAN 管理服务");
+            return success(platform_->wifiStatus(iface));
+        }
+        if (method == "network.interface.details") {
+            const auto iface = jsonString(params, "interface");
+            if (!onlyFields(params, {"interface"}) || !validInterfaceName(iface) || iface.front() == '-')
+                return failure("invalid_params", "invalid interface name");
+            return success(platform_->networkDetails(iface));
+        }
         if (method == "network.interface.list") {
             if (!onlyFields(params, {})) return failure("invalid_params", "network.interface.list takes no arguments");
             return success(platform_->networkInventory());
@@ -206,9 +238,14 @@ ToolReply ToolboxAgent::handle(const std::string& method, const JsonValue& param
         const auto* arguments = params.find("arguments");
         const auto id = jsonString(params, "capability_id");
         std::string error;
-        if (!onlyFields(params, {"owner_id", "instance_id", "operation_id", "capability_id", "arguments"}) ||
+        auto fields = std::vector<std::string>{"owner_id", "instance_id", "operation_id", "capability_id", "arguments"};
+        if (id == "wlan.connect") fields.push_back("credential");
+        if (!onlyFields(params, fields) ||
             !arguments || !validateToolArguments(id, *arguments, error))
             return failure("invalid_params", error.empty() ? "invalid tool start parameters" : error);
+        const auto credential = jsonString(params, "credential");
+        if (id == "wlan.connect" && ((params.find("credential") && !params.find("credential")->isString()) ||
+            !validWifiCredential(jsonString(*arguments, "security"), credential))) return failure("invalid_params", "认证信息无效");
         const auto text = serializeJson(*arguments);
         if (context->started) {
             if (context->capability != id || context->argumentsText != text)
@@ -217,18 +254,24 @@ ToolReply ToolboxAgent::handle(const std::string& method, const JsonValue& param
         }
         if (toolClockMs() - context->issuedAt >= 30000) return failure("operation_expired", "prepare ticket expired");
         if (id == "network.iperf3.server" && !platform_->hasRunner()) return failure("capability_unavailable", "bundled iperf3 runner is missing");
+        if (id == "network.ipv4.configure" && !platform_->hasNetworkSettings())
+            return failure("capability_unavailable", "板上未安装支持的以太网配置服务");
+        if ((id.rfind("wlan.", 0) == 0 && !platform_->hasWifi()) || (id == "pwm.output" && !platform_->hasPwm()))
+            return failure("capability_unavailable", "板端未提供该功能");
+        context->wifiCredential = credential;
         context->capability = id; context->arguments = *arguments; context->argumentsText = text;
         context->leaseUntil = toolClockMs() + 5000;
-        const auto duration = id == "gpio.pin.write" ? jsonInteger(*arguments, "hold_sec") * 1000 :
+        const auto duration = id == "pwm.output" ? (jsonInteger(*arguments, "duration_sec") + 4) * 1000 :
+            id.rfind("wlan.", 0) == 0 ? 55000 : id == "gpio.pin.write" ? jsonInteger(*arguments, "hold_sec") * 1000 :
             id == "gpio.edge.monitor" ? jsonInteger(*arguments, "duration_sec") * 1000 :
             id == "network.iperf3.server" ? (jsonInteger(*arguments, "duration_sec") + 20) * 1000 :
-            id == "gpio.pin.pulse" ? jsonInteger(*arguments, "pulse_ms") + 3000 : 3000;
+            id == "gpio.pin.pulse" ? jsonInteger(*arguments, "pulse_ms") + 3000 : id == "network.ipv4.configure" ? 45000 : 3000;
         context->deadline = toolClockMs() + duration;
         context->execute = [platform = platform_](const BoardTestRunRequest& request, const std::atomic_bool& cancel) {
             return platform->run(request, cancel);
         };
         const auto state = jobs_.start({id, 1, context});
-        if (!state) return failure("resource_busy", "another board task is active");
+        if (!state) { context->wifiCredential.clear(); return failure("resource_busy", "another board task is active"); }
         context->jobId = state->jobId; context->started = true;
         return success(progress(context, 0));
     }

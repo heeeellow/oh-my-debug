@@ -306,7 +306,12 @@ void SerialEndpointWorkspace::applyChannelLayout(bool single)
         channel.sourceCombo->setMinimumWidth(single ? 148 : 100);
         channel.sourceCombo->setMaximumWidth(single ? 176 : 116);
         channel.portCombo->setMinimumContentsLength(single ? 12 : 8);
-        channel.portCombo->setMinimumWidth(single ? 120 : 80);
+        for (auto* label : channel.settingsRowLayout->parentWidget()->findChildren<QLabel*>(QStringLiteral("fieldLabel"), Qt::FindDirectChildrenOnly))
+            label->setVisible(single);
+        channel.sourceCombo->setAccessibleName(QStringLiteral("串口位置"));
+        channel.portCombo->setAccessibleName(QStringLiteral("串口"));
+        channel.baudCombo->setAccessibleName(QStringLiteral("波特率"));
+        channel.portCombo->setMinimumWidth(single ? 120 : 106);
         channel.portCombo->setSizePolicy(single ? QSizePolicy::Expanding : QSizePolicy::Ignored,
                                          QSizePolicy::Fixed);
         channel.baudCombo->setMinimumWidth(118);

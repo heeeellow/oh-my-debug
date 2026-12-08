@@ -4,7 +4,7 @@ project(testtools_agent LANGUAGES CXX)
 find_package(Threads REQUIRED)
 
 set(TESTTOOLS_TOOLBOX_SOURCES
-    toolbox.cpp toolbox_platform.cpp board_gpio.cpp
+    toolbox.cpp toolbox_platform.cpp ethernet_settings.cpp platform_command.cpp wifi_tools.cpp pwm_tools.cpp board_gpio.cpp
     ../core/toolbox/toolbox_contract.cpp
     ../core/toolbox/iperf_json.cpp)
 
