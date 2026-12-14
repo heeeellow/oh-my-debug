@@ -4,13 +4,29 @@
 
 ## 版本与发布
 
-更新于 2026-12-08。桌面版本为 **0.20.0**，配套 Agent 为 **0.3.14**，控制协议为 **1**。
+更新于 2026-12-14。桌面版本为 **0.20.1**，配套 Agent 为 **0.3.14**，控制协议为 **1**。
 
-- 版本与下载见 [v0.20.0](https://github.com/heeeellow/oh-my-debug/releases/tag/v0.20.0)。默认分支为 `master`。便携包根目录的 `manifest.json` 记录源码提交与逐文件摘要，ZIP 的 SHA-256 校验文件随 Release 提供。
+- 版本与下载见 [v0.20.1](https://github.com/heeeellow/oh-my-debug/releases/tag/v0.20.1)。默认分支为 `master`。便携包根目录的 `manifest.json` 记录源码提交与逐文件摘要，ZIP 的 SHA-256 校验文件随 Release 提供。
 - 提供 Windows 10 1809 及以上、Windows 11 x64 的完整目录便携 ZIP，包含 Qt、MSVC 运行库、ADB、scrcpy、iperf3 与 Agent。
 - 公司版权署名为陕西瑞迅电子信息技术有限公司，开发者署名为 Yanzhaohui。
 - 第三方许可与 Cygwin 对应源码随包提供，版本和来源见 [第三方说明](THIRD_PARTY.md)。
 - 源码以发布标签为准，附件记录构建输入及文件摘要。单文件 EXE 和安装器尚未实现。
+
+## 0.20.1 设备维护修复
+
+修复 ADB 冷启动、维护后同序列号重连和状态显示。Linux Loader 兼容只提供 PTY 的旧版 adbd，通过固件支持的重启接口传递参数并读取回执。
+行为和验收见 [ADB 发现](features/ADB_TERMINAL.md) 与 [设备维护](features/DEVICE_MAINTENANCE.md)。
+
+| 项目 | 本轮结果 |
+| --- | --- |
+| 构建与交付 | Windows x64 Release 生成于 `build/public-release-0.20.1/runtime/OhMyDebug.exe`，复用 Agent 0.3.14。Debug 未验证。 |
+| 核心与静态 | 无 Qt 回归 8/8 通过。文档入口、链接、分层、VS 工程同步及 Git 差异格式通过。 |
+| ADB 与维护异常 | 独立端口从无服务状态完成启动和列表读取。模拟测试覆盖超过 5 秒的启动、关闭窗口时取消、启动错误、共享服务复用、Android 与 Linux 命令选择、权限不足、重新识别失败、旧版 PTY 回执、回执前断线、同序列号恢复和不同序列号接入。 |
+| 原生界面与相邻回归 | Windows 原生回归 15/15 通过，先前未通过的串口和文件后端用例均已复测通过。检查了 1120×720、1366×768 和 1920×1080 的窗口，系统缩放 125%。 |
+| 实机 | 默认 5037 复用共享 ADB 服务，Linux MTB-710 和 Android RTD-XL01 均通过 Loader 只读识别。MTB-710 通过新版界面切到 Loader，Windows 在原 USB 端口枚举 `2207:350a`，瑞芯微开发工具 v3.41 确认为 `LOADER`。界面保留原操作并提示确认 Loader，另一台设备保持在线。 |
+| 压力及其他实机场景 | MTB-710 退出 Loader 后自动选回原设备、真实 USB 冷启动、Android 实际 Loader 切换、长时压力未验证。 |
+
+实机修复验证证据位于 `build/maintenance-refresh-local/`，版本构建及回归位于 `build/public-release-0.20.1/`。
 
 ## 0.20.0 功能与验证
 

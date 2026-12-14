@@ -75,12 +75,30 @@ int main()
         check(!service.prepare(invalid, {}, error), "unbounded timeout rejected");
         check(!service.prepare(request(MaintenanceAction::Loader), {}, error),
               "unconfirmed Loader rejected");
-        const std::string proof = "OMD_LOADER_V1\nPLATFORM\nrockchip,rk3568\nENDPLATFORM\nNODE\nsyscon-reboot-mode\nMAGIC\n 52 42 c3 01\nENDNODE\nEND\n";
-        check(parseLoaderProbe(proof).state == LoaderSupportState::Supported, "bound BSP loader magic accepted");
+        const std::string proof = "OMD_LOADER_V2\nANDROID_ADB\nPLATFORM\nrockchip,rk3568\nENDPLATFORM\nNODE\nsyscon-reboot-mode\nMAGIC\n 52 42 c3 01\nENDNODE\nEND\n";
+        check(parseLoaderProbe(proof).method == LoaderMethod::AndroidAdb, "bound Android BSP loader magic accepted");
+        const auto linuxProof = [&](const std::string& method) {
+            auto output = proof;
+            output.replace(output.find("ANDROID_ADB"), std::string("ANDROID_ADB").size(), method);
+            return parseLoaderProbe(output);
+        };
+        check(linuxProof("LINUX_SYSTEMCTL").method == LoaderMethod::LinuxSystemctl &&
+                  linuxProof("LINUX_REBOOT").method == LoaderMethod::LinuxReboot &&
+                  linuxProof("LINUX_RK_REBOOT").method == LoaderMethod::LinuxRockchipReboot,
+              "qualified Linux methods remain distinct");
+        check(linuxProof("LINUX_UNSUPPORTED").state == LoaderSupportState::Unsupported &&
+                  linuxProof("LINUX_ROOT_REQUIRED").state == LoaderSupportState::Unsupported &&
+                  linuxProof("LINUX_UNEXPECTED").state == LoaderSupportState::Unknown,
+              "Linux needs a known target-aware command and current permission");
+        auto ptyProof = proof;
+        ptyProof.replace(ptyProof.find("ANDROID_ADB"), std::string("ANDROID_ADB").size(), "LINUX_REBOOT");
+        for (std::size_t i = ptyProof.find('\n'); i != std::string::npos; i = ptyProof.find('\n', i + 3))
+            ptyProof.insert(i, "\r\r");
+        check(parseLoaderProbe(ptyProof).method == LoaderMethod::LinuxReboot, "legacy PTY line endings accepted");
         check(parseLoaderProbe(proof.substr(0, proof.size()-5)).state == LoaderSupportState::Unknown, "incomplete probe rejected");
         auto wrongMagic = proof; wrongMagic.replace(wrongMagic.find("c3 01"), 5, "c3 09");
         check(parseLoaderProbe(wrongMagic).state == LoaderSupportState::Unsupported, "fastboot magic is not Loader");
-        check(parseLoaderProbe("OMD_LOADER_V1\nPLATFORM\nrockchip,rk3568\nENDPLATFORM\nEND\n").state == LoaderSupportState::Unsupported, "platform name alone insufficient");
+        check(parseLoaderProbe("OMD_LOADER_V2\nANDROID_ADB\nPLATFORM\nrockchip,rk3568\nENDPLATFORM\nEND\n").state == LoaderSupportState::Unsupported, "platform name alone insufficient");
         check(parseLoaderProbe(proof + "noise").state == LoaderSupportState::Unknown, "extra data rejected");
         check(parseLoaderProbe(std::string(17000, 'a')).state == LoaderSupportState::Unknown, "oversize probe rejected");
         service.setLoaderTarget(request().device);

@@ -161,6 +161,7 @@ MainWindow::~MainWindow()
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+    if (scanCancel_) *scanCancel_ = true;
     if (!shuttingDown_ &&
         (!mirrorShutdownComplete_ || !fileShutdownComplete_ || !maintenanceShutdownComplete_ ||
          !boardShutdownComplete_ || !toolboxShutdownComplete_ || recordingsPending())) {
@@ -202,6 +203,7 @@ void MainWindow::prepareForShutdown()
         return;
     }
     shuttingDown_ = true;
+    if (scanCancel_) *scanCancel_ = true;
     if (taskTimer_) taskTimer_->stop();
     if (serviceHealthTimer_)
         serviceHealthTimer_->stop();
@@ -1416,7 +1418,8 @@ void MainWindow::startDeviceScan(bool automatic)
 {
     if (qEnvironmentVariableIsSet("TESTTOOLS_OFFLINE")) return;
     if (shuttingDown_ || closeRequested_ || maintenanceBlocking_ || agentConnecting_ ||
-        (automatic && deviceCombo_->view()->isVisible())) {
+        (automatic && (deviceCombo_->view()->isVisible() ||
+                       std::chrono::steady_clock::now() < nextAdbRetry_))) {
         return;
     }
     if (scanning_) {
@@ -1426,21 +1429,29 @@ void MainWindow::startDeviceScan(bool automatic)
     }
     scanning_ = true;
     automaticScan_ = automatic;
-    if (!automatic) {
-        setAdbStatus(QStringLiteral("设备 · 检测中"), StatusTone::Neutral);
+    const bool ensureServer = !adbServerChecked_ || deviceScanFailed_;
+    if (!automatic || !adbServerChecked_) {
+        setAdbStatus(QStringLiteral("ADB · 检测中"), StatusTone::Neutral);
         setActivity(QStringLiteral("正在查找已连接设备"));
     }
     if (!automatic)
         updateDeviceControls();
 
     QPointer<MainWindow> guard(this);
-    scanTasks_.start([guard] {
+    scanCancel_ = std::make_shared<std::atomic<bool>>(false);
+    scanTasks_.start([guard, cancel = scanCancel_, ensureServer] {
         testtools::DeviceDiscovery discovery;
-        auto result = discovery.scanAdbDevices();
+        auto result = discovery.scanAdbDevices(*cancel, ensureServer);
         QMetaObject::invokeMethod(
             guard,
-            [guard, result = std::move(result)]() mutable {
-                if (guard && !guard->shuttingDown_) {
+            [guard, cancel, result = std::move(result)]() mutable {
+                if (!guard || guard->shuttingDown_ || guard->closeRequested_) return;
+                guard->scanCancel_.reset();
+                if (*cancel) {
+                    guard->scanning_ = false;
+                    guard->updateDeviceControls();
+                    if (!guard->maintenanceBlocking_) guard->startDeviceScan(true);
+                } else {
                     guard->applyDeviceScan(std::move(result), guard->automaticScan_);
                 }
             },
@@ -1460,11 +1471,14 @@ void MainWindow::applyDeviceScan(testtools::DeviceScanResult result, bool automa
         return;
     }
     const QString signature = deviceScanSignature(result);
+    adbServerChecked_ = true;
     if (!result.error.empty()) {
         scanning_ = false;
+        nextAdbRetry_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        adbStatusLabel_->setToolTip(fromUtf8(result.error.substr(0, 2048)));
         if (!deviceScanFailed_ || !automatic) {
             setAdbStatus(QStringLiteral("ADB · 检查失败"), StatusTone::Error);
-            setActivity(QStringLiteral("设备检查失败；已保留当前选择，可手动刷新重试"));
+            setActivity(QStringLiteral("ADB 检查失败，悬停查看原因"));
         }
         deviceScanFailed_ = true;
         updateDeviceControls();
@@ -1472,6 +1486,8 @@ void MainWindow::applyDeviceScan(testtools::DeviceScanResult result, bool automa
     }
     const bool recovered = deviceScanFailed_;
     deviceScanFailed_ = false;
+    nextAdbRetry_ = {};
+    adbStatusLabel_->setToolTip({});
     // A manual refresh can resolve a retained placeholder even when the list is
     // unchanged; otherwise the user remains stuck without an active device.
     const bool selectOnRefresh = !automatic && selectedDevice().serial.empty() &&
@@ -1494,6 +1510,8 @@ void MainWindow::applyDeviceScan(testtools::DeviceScanResult result, bool automa
     int firstOnline = -1;
     int onlineCount = 0;
     int restoreIndex = -1;
+    int preferredMatches = 0;
+    bool hasUnauthorized = false;
     for (const auto& device : result.devices) {
         QString label = deviceDisplayName(device);
         if (device.state != "device") {
@@ -1513,10 +1531,13 @@ void MainWindow::applyDeviceScan(testtools::DeviceScanResult result, bool automa
             }
             ++onlineCount;
         }
-        if (fromUtf8(device.serial) == previousSerial) {
+        hasUnauthorized = hasUnauthorized || device.state == "unauthorized";
+        if (fromUtf8(device.serial) == preferredDeviceSerial_) {
             restoreIndex = index;
+            ++preferredMatches;
         }
     }
+    if (preferredMatches != 1) restoreIndex = -1;
 
     scanning_ = false;
     if (result.devices.empty()) {
@@ -1535,10 +1556,10 @@ void MainWindow::applyDeviceScan(testtools::DeviceScanResult result, bool automa
         } else {
             deviceCombo_->setCurrentIndex(restoreIndex >= 0 ? restoreIndex : 0);
         }
-        setAdbStatus(QStringLiteral("设备 · 待授权"), StatusTone::Warning);
-        setActivity(QStringLiteral("已发现设备，请在设备端确认授权"));
+        setActivity(hasUnauthorized ? QStringLiteral("请在设备端确认 ADB 授权")
+                                    : QStringLiteral("等待 ADB 设备上线"));
     } else {
-        if (restoreIndex < 0 && (onlineCount != 1 || (automatic && deviceSelectionEstablished_))) {
+        if (restoreIndex < 0 && (onlineCount != 1 || (automatic && !preferredDeviceSerial_.isEmpty()))) {
             deviceCombo_->insertItem(0, previousSerial.isEmpty()
                                             ? QStringLiteral("请选择设备")
                                             : QStringLiteral("原设备已断开，请重新选择"));
@@ -1573,7 +1594,7 @@ void MainWindow::applySelectedDevice()
     }
     const auto device = selectedDevice();
     if (!device.serial.empty())
-        deviceSelectionEstablished_ = true;
+        preferredDeviceSerial_ = fromUtf8(device.serial);
     if (device.state == "device")
         setAdbStatus(QStringLiteral("ADB · 已连接"), StatusTone::Good);
     else if (device.serial.empty()) {
@@ -1830,12 +1851,18 @@ void MainWindow::updateMaintenanceState()
     const bool blocked=state.active && testtools::disruptive(state.request.action);
     const bool previous=maintenanceBlocking_;
     maintenanceBlocking_=blocked;
-    if(blocked && !previous) disconnectAgent(QStringLiteral("设备维护中；完成后重新检查连接"));
+    if (blocked && !previous) {
+        if (scanCancel_) *scanCancel_ = true;
+        disconnectAgent(QStringLiteral("设备维护中"));
+    }
     if(fileWorkspace_) fileWorkspace_->setDeviceMaintenance(blocked);
     for (auto* workspace : {static_cast<SerialEndpointWorkspace*>(serialWorkspace_),
                             static_cast<SerialEndpointWorkspace*>(terminalWorkspace_)})
         if (workspace) workspace->setDeviceMaintenance(blocked);
     if(screenMirrorPanel_) screenMirrorPanel_->setMaintenanceDevice(blocked?state.request.device.serial:std::string{});
     updateDeviceControls(); updateAgentControls(); updateTasks();
-    if(previous && !blocked && !closeRequested_) refreshDevices();
+    if (previous && !blocked && !closeRequested_) {
+        nextAdbRetry_ = {};
+        startDeviceScan(true);
+    }
 }

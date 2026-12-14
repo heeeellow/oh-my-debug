@@ -1,6 +1,7 @@
 #include "application/device/device_maintenance_service.h"
 #include "application/device/file_transfer_service.h"
 #include "test_paths.h"
+#include "ui/main_window.h"
 #include "ui/theme.h"
 #include "ui/widgets/file_pane.h"
 #include <QtCore/QJsonDocument>
@@ -12,7 +13,6 @@
 #include <thread>
 #define private public
 #define protected public
-#include "ui/main_window.h"
 #include "ui/pages/file_transfer_workspace.h"
 #include "ui/pages/serial_workspace.h"
 #include "ui/pages/serial_terminal_workspace.h"
@@ -89,7 +89,12 @@ void capture(QWidget* widget, const QString& name)
                    .toJson());
 }
 } // namespace
-int main(int argc, char** argv)
+class MainWindowUiChecks {
+public:
+    static int run(int argc, char** argv);
+};
+
+int MainWindowUiChecks::run(int argc, char** argv)
 {
     try {
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -128,10 +133,17 @@ int main(int argc, char** argv)
             window.resize(1920, 1080);
             QTest::qWait(60);
             capture(&window, "remote-1920");
-            window.resize(1120, 768);
+            window.resize(1120, 720);
             QTest::qWait(100);
             check(columns->property("columnCount").toInt() == 1, "narrow window stacks columns");
             capture(&window, "remote-narrow");
+            auto* scroll = window.findChild<QScrollArea*>("remoteDebugScroll");
+            check(scroll, "narrow remote page has a scroll area");
+            scroll->ensureWidgetVisible(panel->loader_);
+            const auto loaderTopLeft = panel->loader_->mapTo(scroll->viewport(), QPoint{});
+            check(scroll->viewport()->rect().contains(QRect(loaderTopLeft, panel->loader_->size())),
+                  "Loader is fully reachable at the minimum window size");
+            capture(&window, "remote-narrow-maintenance");
             window.resize(1366, 768);
         }
         // 仅在调用夹具动作的同步边界移除 offline；恢复后禁止窗口做真实发现/连接。
@@ -158,8 +170,9 @@ int main(int argc, char** argv)
                     }
                 }
             });
-            (request.action == MaintenanceAction::RootRemount ? panel->root_ : panel->dmesg_)
-                ->click();
+            auto* button = request.action == MaintenanceAction::RootRemount ? panel->root_
+                         : request.action == MaintenanceAction::Loader ? panel->loader_ : panel->dmesg_;
+            button->click();
             qputenv("TESTTOOLS_OFFLINE", "1");
         };
         bool confirmChecked = false;
@@ -220,16 +233,42 @@ int main(int argc, char** argv)
         window.screenMirrorPanel_->startCurrentDevice();
         check(!window.screenMirrorPanel_->busy_, "mirror start blocked during maintenance");
         backend->answer = {MaintenanceOutcome::Partial,
-                           "Root 已核验，Remount 未确认完成",
+                           "Root 已就绪，Remount 未完成",
                            "fixture: permission denied"};
         backend->answer.rootVerified = true;
         backend->hold = false;
         check(await([&] { return !panel->wasActive_ && !window.maintenanceBlocking_; }),
               "root fixture settled and gates released");
-        check(panel->status_->text().contains(QStringLiteral("Remount 未确认")),
+        check(panel->status_->text().contains(QStringLiteral("Remount 未完成")),
               "partial maintenance result remains visible");
         if (argc == 1)
             capture(&window, "remote-partial-result");
+
+        backend->support = LoaderSupportState::Supported;
+        service->cancelLoaderProbe();
+        ready();
+        check(await([&] { return panel->loader_->isEnabled(); }), "main window enables qualified Loader");
+        backend->answer = {MaintenanceOutcome::Partial, "Loader 请求已发送"};
+        backend->answer.commandIssued = true;
+        backend->answer.offlineObserved = true;
+        request.action = MaintenanceAction::Loader;
+        start(request);
+        check(await([&] { return backend->calls == 2 && !window.maintenanceBlocking_ && !panel->wasActive_; }),
+              "Loader fixture releases maintenance gates after ADB disconnects");
+        window.applyDeviceScan({{}, {}}, true);
+        check(panel->target_->text() == QStringLiteral("未选择 ADB 设备") && panel->loaderHint_->isVisible() &&
+                  panel->loaderHint_->text().contains(QStringLiteral("烧录工具")),
+              "maintenance shows absent device and Loader confirmation hint");
+        const AdbDevice replacement{"device-B", "device", "other board transport_id:2"};
+        window.applyDeviceScan({{replacement}, {}}, true);
+        check(window.selectedDevice().serial.empty(), "automatic refresh does not select a replacement");
+        window.applyDeviceScan({{replacement, device}, {}}, true);
+        check(window.selectedDevice().serial == device.serial &&
+                  panel->target_->text().contains(QStringLiteral("ADB 已连接")) &&
+                  panel->status_->text().startsWith(QStringLiteral("上次操作 · 进入 Loader")) &&
+                  !panel->loaderHint_->text().contains(QStringLiteral("烧录工具")),
+              "same serial is restored and historical result no longer presents connection state");
+        if (argc == 1) capture(&window, "remote-reconnected");
         backend->hold = true;
         request.action = MaintenanceAction::Dmesg;
         request.output = testOutputDirectory() / "partial.log";
@@ -293,4 +332,9 @@ int main(int argc, char** argv)
         std::cerr << "FAIL " << e.what() << '\n';
         return 1;
     }
+}
+
+int main(int argc, char** argv)
+{
+    return MainWindowUiChecks::run(argc, argv);
 }

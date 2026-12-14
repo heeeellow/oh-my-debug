@@ -1,4 +1,5 @@
 #include "adapters/adb/process_runner.h"
+#include "adapters/adb/adb_transport.h"
 #include "adapters/device/adb_device_maintenance.h"
 #include "application/device/adb_terminal_service.h"
 #include "application/device/device_maintenance_service.h"
@@ -48,6 +49,23 @@ int main(int argc, char** argv)
             write(fixture / "scene.txt", name);
             write(fixture / "calls.txt", "");
         };
+        const std::atomic<bool> keepScanning{false};
+        AdbTransport transport(program);
+        std::string scanError;
+        scene("discovery-server-error");
+        check(transport.availableDevices(scanError, keepScanning, true).empty() &&
+                  scanError.find("cannot bind ADB server") != std::string::npos &&
+                  read(fixture / "calls.txt").find("devices") == std::string::npos,
+              "server startup error is surfaced before discovery");
+        scene("discovery-slow-start");
+        const auto devices = transport.availableDevices(scanError, keepScanning, true);
+        check(scanError.empty() && devices.size() == 1 && devices.front().serial == "device-A" &&
+                  read(fixture / "calls.txt") == "start-server\t\r\ndevices\t-l\t\r\n",
+              "cold server startup can exceed the normal discovery timeout");
+        scene("discovery-ready");
+        check(transport.availableDevices(scanError, keepScanning, false).size() == 1 &&
+                  read(fixture / "calls.txt") == "devices\t-l\t\r\n",
+              "warm discovery reuses the running server");
         auto service =
             std::make_shared<DeviceMaintenanceService>(createAdbDeviceMaintenanceBackend(program));
         MaintenanceRequest request;
@@ -188,7 +206,6 @@ int main(int argc, char** argv)
         result = run();
         check(!result.offlineObserved && result.outcome == MaintenanceOutcome::TimedOut,
               "command return alone does not prove a reboot");
-        scene("reboot-never-online");
         scene("reboot-state-error");
         result = run();
         check(!result.offlineObserved && result.outcome == MaintenanceOutcome::TimedOut &&
@@ -222,6 +239,52 @@ int main(int argc, char** argv)
               "ADB offline is not Loader proof");
         check(read(fixture / "calls.txt").find("reboot\tloader") != std::string::npos,
               "fixed Loader command");
+        auto runLinuxLoader = [&](const std::string& name) {
+            scene(name);
+            loader.cancelLoaderProbe();
+            probe = loader.prepareLoaderProbe();
+            loader.executeLoaderProbe(probe);
+            check(loader.prepare(request, {}, error), "Linux Loader fixture prepared");
+            loader.executePrepared();
+            return loader.snapshot().result;
+        };
+        for (const auto& [name, command] : std::vector<std::pair<std::string, std::string>>{
+                 {"loader-linux-systemctl", "--reboot-argument=loader reboot;"},
+                 {"loader-linux-legacy", "/sbin:/bin reboot loader;"},
+                 {"loader-linux-rk", "/sbin:/bin rk-reboot loader;"}}) {
+            result = runLinuxLoader(name);
+            const auto calls = read(fixture / "calls.txt");
+            check(result.outcome == MaintenanceOutcome::Partial && result.offlineObserved &&
+                      calls.find(command) != std::string::npos && calls.find("reboot\tloader") == std::string::npos &&
+                      calls.find("shell\t-T\t") == std::string::npos,
+                  "qualified Linux Loader commands also work with a legacy PTY");
+        }
+        result = runLinuxLoader("loader-linux-legacy-denied");
+        check(result.outcome == MaintenanceOutcome::Failed && !result.offlineObserved &&
+                  result.detail.find("Permission denied") != std::string::npos &&
+                  read(fixture / "calls.txt").find("get-state") == std::string::npos,
+              "zero legacy ADB exit status does not hide the board command failure");
+        result = runLinuxLoader("loader-linux-legacy-disconnect");
+        const auto calls = read(fixture / "calls.txt");
+        const std::string rebootCommand = "/sbin:/bin reboot loader;";
+        check(result.commandIssued && result.offlineObserved && result.outcome == MaintenanceOutcome::Partial &&
+                  result.detail.find("error: closed") != std::string::npos &&
+                  calls.find(rebootCommand) != std::string::npos && calls.find(rebootCommand) == calls.rfind(rebootCommand),
+              "losing the shell reply after dispatch checks offline without reissuing reboot");
+        result = runLinuxLoader("loader-linux-legacy-unreachable");
+        check(result.outcome == MaintenanceOutcome::Failed && !result.offlineObserved &&
+                  read(fixture / "calls.txt").find("get-state") == std::string::npos,
+              "transport failure before dispatch is not device offline evidence");
+        loader.cancelLoaderProbe(); scene("loader-linux-unsupported");
+        probe = loader.prepareLoaderProbe(); loader.executeLoaderProbe(probe);
+        check(!loader.prepare(request, {}, error), "unqualified Linux reboot is unavailable");
+        loader.cancelLoaderProbe(); scene("reboot-service-failed");
+        probe = loader.prepareLoaderProbe(); loader.executeLoaderProbe(probe);
+        check(loader.prepare(request, {}, error), "ADB Loader failure fixture prepared");
+        loader.executePrepared();
+        check(loader.snapshot().result.outcome == MaintenanceOutcome::Failed &&
+                  read(fixture / "calls.txt").find("get-state") == std::string::npos,
+              "ADB service can report a reboot failure with exit code zero");
         loader.cancelLoaderProbe(); scene("success");
         probe = loader.prepareLoaderProbe(); loader.executeLoaderProbe(probe);
         check(loader.prepare(request, {}, error), "fresh Loader fixture prepared");

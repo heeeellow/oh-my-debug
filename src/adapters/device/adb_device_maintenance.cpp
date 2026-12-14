@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <random>
+#include <sstream>
 #include <thread>
 #include <windows.h>
 
@@ -144,13 +145,14 @@ class AdbDeviceMaintenance final : public IDeviceMaintenanceBackend {
     {
         if (device.serial.empty() || device.state != "device") return {};
         std::string output;
-        const auto command = ProcessRunner::runManaged(program_, {"-s", device.serial, "shell", "-T", loaderProbeScript()},
+        // 文本探测允许 ADB 为只支持 PTY 的旧版 adbd 选择 Shell 模式。
+        const auto command = ProcessRunner::runManaged(program_, {"-s", device.serial, "shell", loaderProbeScript()},
             std::chrono::seconds(5), cancel, {}, [&](const char* data, std::size_t size) {
                 if (size > 16384 - output.size()) return false;
                 output.append(data, size); return true;
             });
         if (!ok(command) || cancel)
-            return {LoaderSupportState::Unknown, "无法读取 Loader 支持信息，请检查设备连接与权限", commandDetail(command)};
+            return {LoaderSupportState::Unknown, "Loader 检查失败，查看详情", commandDetail(command)};
         return parseLoaderProbe(output);
     }
     MaintenanceResult
@@ -221,7 +223,7 @@ class AdbDeviceMaintenance final : public IDeviceMaintenanceBackend {
             return result;
         }
         if (request.action == MaintenanceAction::RootRemount) {
-            publish(MaintenanceStage::CheckingPlatform, "正在确认 Android 系统…");
+            publish(MaintenanceStage::CheckingPlatform, "正在检查 Android 系统…");
             const auto platform =
                 run({"shell", "-T", "getprop ro.build.version.sdk"}, request.commandTimeout);
             const auto sdk = trim(platform.command.standardOutput);
@@ -229,7 +231,7 @@ class AdbDeviceMaintenance final : public IDeviceMaintenanceBackend {
                 !std::all_of(
                     sdk.begin(), sdk.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
                 result.outcome = ok(platform) ? MaintenanceOutcome::Failed : outcome(platform);
-                result.message = "无法确认 Android，未执行 Root 或 Remount";
+                result.message = "Root 与 Remount 需要 Android";
                 result.detail = commandDetail(platform);
                 return result;
             }
@@ -239,10 +241,10 @@ class AdbDeviceMaintenance final : public IDeviceMaintenanceBackend {
             append(result.detail, "Root", commandDetail(root));
             if (!ok(root) || commandDetail(root).find("cannot run as root") != std::string::npos) {
                 result.outcome = ok(root) ? MaintenanceOutcome::Failed : outcome(root);
-                result.message = "Root 未完成，设备状态需要复核";
+                result.message = "Root 请求失败";
                 return result;
             }
-            publish(MaintenanceStage::WaitingRoot, "等待原设备恢复并核验 Root 身份…");
+            publish(MaintenanceStage::WaitingRoot, "等待 ADB 以 Root 权限连接…");
             const auto deadline = Clock::now() + request.recoveryTimeout;
             std::string lastIdentity;
             while (!cancel && Clock::now() < deadline) {
@@ -262,10 +264,10 @@ class AdbDeviceMaintenance final : public IDeviceMaintenanceBackend {
                 append(result.detail, "最后一次身份核验", lastIdentity);
                 result.outcome =
                     cancel ? MaintenanceOutcome::Cancelled : MaintenanceOutcome::TimedOut;
-                result.message = "Root 请求已发送，身份核验未完成；未执行 Remount";
+                result.message = cancel ? "已停止等待 Root" : "等待 Root 超时";
                 return result;
             }
-            publish(MaintenanceStage::Remount, "Root 已核验，正在尝试 Remount…");
+            publish(MaintenanceStage::Remount, "正在 Remount…");
             const auto remount = run({"remount"}, request.commandTimeout);
             append(result.detail, "Remount", commandDetail(remount));
             auto text = commandDetail(remount);
@@ -289,48 +291,93 @@ class AdbDeviceMaintenance final : public IDeviceMaintenanceBackend {
                              : remount.command.timedOut ? MaintenanceOutcome::TimedOut
                                                         : MaintenanceOutcome::Partial;
             result.message = result.remountAccepted && result.remountRebootRequired
-                                 ? "Root 已核验；Remount 返回成功，部分设置需手动重启生效"
+                ? "Remount 成功，请重启生效"
                              : result.remountAccepted
-                                 ? "Root 已核验，Remount 已返回成功；分区可写性未逐项验证"
+                ? "Root 与 Remount 成功"
                              : result.remountRebootRequired && ok(remount)
-                                 ? "Root 已核验；Remount 提示需手动重启后重试，请查看详情"
-                                 : "Root 已核验，Remount 未确认完成；请查看详情";
+                    ? "请重启后重试 Remount"
+                    : "Root 已就绪，Remount 未完成";
             return result;
         }
-        if (request.action == MaintenanceAction::Loader) {
-            publish(MaintenanceStage::CheckingPlatform, "正在核验 Loader 重启接口…");
+        const bool enteringLoader = request.action == MaintenanceAction::Loader;
+        std::vector<std::string> rebootArgs{"reboot"};
+        std::string linuxReboot;
+        if (enteringLoader) {
+            publish(MaintenanceStage::CheckingPlatform, "正在检查 Loader…");
             const auto support = inspectLoaderSupport(request.device, cancel);
             result.detail = support.evidence;
             if (cancel || support.state != LoaderSupportState::Supported) {
                 result.outcome = cancel ? MaintenanceOutcome::Cancelled : MaintenanceOutcome::Failed;
-                result.message = cancel ? "尚未发送 Loader 请求，已取消" : support.reason;
-                result.detail = support.evidence;
+                result.message = cancel ? "已取消" : support.reason;
+                return result;
+            }
+            switch (support.method) {
+            case LoaderMethod::AndroidAdb:
+                rebootArgs.push_back("loader");
+                break;
+            case LoaderMethod::LinuxSystemctl:
+                linuxReboot = "SYSTEMCTL_SKIP_AUTO_KEXEC=1 SYSTEMCTL_SKIP_AUTO_SOFT_REBOOT=1 "
+                              "systemctl --no-ask-password --reboot-argument=loader reboot";
+                break;
+            case LoaderMethod::LinuxReboot:
+                linuxReboot = "reboot loader";
+                break;
+            case LoaderMethod::LinuxRockchipReboot:
+                linuxReboot = "rk-reboot loader";
+                break;
+            case LoaderMethod::None:
+                result.outcome = MaintenanceOutcome::Failed;
+                result.message = "未找到 Loader 重启命令";
                 return result;
             }
         }
-        if (cancel) return {MaintenanceOutcome::Cancelled, "尚未发送重启请求，已取消"};
+        if (!linuxReboot.empty()) {
+            // 旧版 adbd 不转发板端退出码。文本回执也能区分命令返回与重启先于回执断线。
+            rebootArgs = {"shell", "printf 'OMD_LOADER_DISPATCH\\n'; PATH=/usr/sbin:/usr/bin:/sbin:/bin " +
+                                       linuxReboot +
+                                       R"(; code=$?; printf '\nOMD_LOADER_EXIT=%s\n' "$code"; exit "$code")"};
+        }
+        if (cancel) return {MaintenanceOutcome::Cancelled, "已取消"};
         publish(MaintenanceStage::Reboot,
-                request.action == MaintenanceAction::Loader ? "正在请求 Loader…"
-                                                            : "正在发送重启命令…");
-        const auto reboot = run(request.action == MaintenanceAction::Loader
-                                    ? std::vector<std::string>{"reboot", "loader"}
-                                    : std::vector<std::string>{"reboot"},
-                                request.commandTimeout);
+                enteringLoader ? "正在请求 Loader…" : "正在发送重启命令…");
+        const auto reboot = run(rebootArgs, request.commandTimeout);
         result.commandIssued = reboot.started;
-        append(result.detail, "重启请求", commandDetail(reboot));
-        if (!ok(reboot)) {
-            result.outcome = outcome(reboot);
-            result.message = "重启请求未确认完成；若命令已发出，停止等待不会撤销设备动作";
+        const auto rebootReply = commandDetail(reboot);
+        append(result.detail, "重启请求", rebootReply);
+        bool replyInterrupted = false;
+        bool accepted = ok(reboot) && rebootReply.find("failed") == std::string::npos;
+        if (!linuxReboot.empty()) {
+            bool dispatchObserved = false;
+            std::string exitReply;
+            std::istringstream output(reboot.command.standardOutput);
+            for (std::string line; std::getline(output, line);) {
+                line = trim(std::move(line));
+                if (line == "OMD_LOADER_DISPATCH") dispatchObserved = true;
+                if (dispatchObserved && line.rfind("OMD_LOADER_EXIT=", 0) == 0) {
+                    exitReply = std::move(line);
+                    break;
+                }
+            }
+            accepted = ok(reboot) && exitReply == "OMD_LOADER_EXIT=0";
+            replyInterrupted = dispatchObserved && exitReply.empty() && !reboot.cancelled &&
+                               !reboot.command.timedOut && !reboot.outputTruncated && !reboot.outputFailed;
+        }
+        if (!accepted && !replyInterrupted) {
+            result.outcome = ok(reboot) ? MaintenanceOutcome::Failed : outcome(reboot);
+            if (reboot.cancelled) result.message = "已停止等待";
+            else if (reboot.command.timedOut) result.message = "等待重启响应超时";
+            else result.message = enteringLoader ? "Loader 请求失败" : "重启请求失败";
             return result;
         }
         const auto deadline = Clock::now() + request.recoveryTimeout;
-        publish(MaintenanceStage::WaitingOffline, "命令已发出，等待原设备 ADB 离线…");
+        publish(MaintenanceStage::WaitingOffline, "等待设备断开…");
         std::string lastState;
         while (!cancel && Clock::now() < deadline) {
             const auto remaining = std::max(
                 std::chrono::milliseconds(1),
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()));
-            const auto state = run({"get-state"}, std::min(remaining, request.commandTimeout));
+            const auto state = run({"get-state"}, std::min({remaining, request.commandTimeout,
+                                                             std::chrono::milliseconds(2000)}));
             const bool online = ok(state) && trim(state.command.standardOutput) == "device";
             lastState = commandDetail(state);
             const auto error = trim(state.command.standardError);
@@ -340,30 +387,29 @@ class AdbDeviceMaintenance final : public IDeviceMaintenanceBackend {
                                  error.find("error: device '" + request.device.serial +
                                             "' not found") != std::string::npos ||
                                  error.find("no devices/emulators found") != std::string::npos;
-            if (offline && state.started && !state.cancelled && !state.command.timedOut)
+            if (!result.offlineObserved && offline && state.started && !state.cancelled && !state.command.timedOut) {
                 result.offlineObserved = true;
-            if (result.offlineObserved) {
-                if (request.action == MaintenanceAction::Loader) {
+                if (enteringLoader) {
                     result.outcome = MaintenanceOutcome::Partial;
                     append(result.detail, "ADB 状态", lastState);
-                    result.message = "ADB 已离线；是否进入 Loader 需核对 USB 枚举或实机";
+                    result.message = replyInterrupted ? "ADB 已断开，Loader 结果待确认" : "Loader 请求已发送";
                     return result;
                 }
-                publish(MaintenanceStage::WaitingOnline, "已观察到 ADB 离线，等待原设备重新上线…");
-                if (online) {
-                    result.onlineObserved = true;
-                    result.outcome = MaintenanceOutcome::Completed;
-                    result.message = "原设备 ADB 已重新上线；系统启动完成尚未验证";
-                    return result;
-                }
+                publish(MaintenanceStage::WaitingOnline, "等待设备重新连接…");
+            }
+            if (result.offlineObserved && online) {
+                result.onlineObserved = true;
+                result.outcome = MaintenanceOutcome::Completed;
+                result.message = "设备已重新连接";
+                return result;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
         result.outcome = cancel ? MaintenanceOutcome::Cancelled : MaintenanceOutcome::TimedOut;
         append(result.detail, "最后一次 ADB 状态查询", lastState);
-        result.message = cancel                   ? "已停止等待；重启命令已发出，无法撤销"
-                         : result.offlineObserved ? "重启命令已发出，等待原设备上线超时"
-                                                  : "重启命令已发出，未观察到完整离线/上线过程";
+        result.message = cancel                   ? "已停止等待"
+                         : result.offlineObserved ? "等待设备重新连接超时"
+                                                  : "等待设备断开超时";
         return result;
     }
 };

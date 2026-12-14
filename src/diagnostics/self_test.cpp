@@ -178,7 +178,8 @@ int runSelfTest()
     }
 
     AdbTransport adb;
-    auto devices = adb.availableDevices(error);
+    const std::atomic<bool> cancelScan{false};
+    auto devices = adb.availableDevices(error, cancelScan, true);
     if (!error.empty() || devices.empty()) {
         std::cerr << "FAIL adb devices: " << error << '\n';
         return 20;

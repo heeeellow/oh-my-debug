@@ -9,6 +9,8 @@
 
 #include <QtWidgets/QMainWindow>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -168,13 +170,16 @@ class MainWindow final : public QMainWindow {
     testtools::BackgroundTaskGroup terminalTasks_;
     QString agentSummary_ = QStringLiteral("未连接");
     QString lastDeviceScanSignature_;
+    QString preferredDeviceSerial_;
     testtools::AdbDevice appliedDevice_;
     std::string agentAdbSerial_;
     std::uint16_t agentForwardPort_ = 0;
     std::uint64_t agentGeneration_ = 0;
+    std::shared_ptr<std::atomic<bool>> scanCancel_;
+    std::chrono::steady_clock::time_point nextAdbRetry_;
     bool scanning_ = false;
     bool automaticScan_ = false, deviceScanFailed_ = false;
-    bool deviceSelectionEstablished_ = false;
+    bool adbServerChecked_ = false;
     bool terminalLaunching_ = false;
     bool agentConnecting_ = false;
     bool passiveAgentProbe_ = false;

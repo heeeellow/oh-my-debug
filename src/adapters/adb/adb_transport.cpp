@@ -191,16 +191,32 @@ CommandResult AdbTransport::runCommand(const std::string &serial,
     return runAdb(serial, arguments, timeout);
 }
 
-std::vector<AdbDevice> AdbTransport::availableDevices(std::string &error) const
+std::vector<AdbDevice> AdbTransport::availableDevices(std::string &error,
+                                                      const std::atomic<bool> &cancel,
+                                                      bool ensureServer) const
 {
-    const auto result = runAdb({}, {"devices", "-l"});
-    if (result.exitCode != 0 || result.timedOut) {
-        error = commandError("枚举 ADB 设备", result);
+    if (ensureServer) {
+        const auto startup = ProcessRunner::runManaged(
+            adbProgram_, {"start-server"}, std::chrono::seconds(35), cancel);
+        if (startup.cancelled || startup.command.exitCode != 0 || startup.command.timedOut) {
+            error = startup.cancelled ? "已取消 ADB 检查" : commandError("启动 ADB 服务", startup.command);
+            return {};
+        }
+    }
+
+    const auto result = ProcessRunner::runManaged(
+        adbProgram_, {"devices", "-l"}, std::chrono::seconds(5), cancel);
+    if (result.outputTruncated) {
+        error = "ADB 设备列表超过读取上限";
+        return {};
+    }
+    if (result.cancelled || result.command.exitCode != 0 || result.command.timedOut) {
+        error = result.cancelled ? "已取消 ADB 检查" : commandError("枚举 ADB 设备", result.command);
         return {};
     }
 
     std::vector<AdbDevice> devices;
-    for (const auto &line : splitLines(result.standardOutput)) {
+    for (const auto &line : splitLines(result.command.standardOutput)) {
         if (line.rfind("List of devices", 0) == 0) {
             continue;
         }

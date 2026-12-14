@@ -2,6 +2,7 @@
 
 #include "core/serial/serial_types.h"
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,7 @@ struct DeviceScanResult {
 
 class DeviceDiscovery {
 public:
-    DeviceScanResult scanAdbDevices() const;
+    DeviceScanResult scanAdbDevices(const std::atomic<bool>& cancel, bool ensureServer) const;
 };
 
 } // namespace testtools

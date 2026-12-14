@@ -26,18 +26,25 @@
 维护前显示原设备、动作及连接影响，默认取消；确认后重新核对设备与活动任务。
 同设备的远端文件任务、设备串口、板卡任务、投屏或服务准备会阻止维护；本地文件操作和 Windows COM 独立工作。
 维护期间阻止该设备新建文件任务、设备串口连接、投屏和服务准备，暂停全局发现结果的应用，固定设备选择。
-进入维护时使旧服务代次失效并清理所属连接；结束后重新发现设备，不沿用旧连接与转发状态。
+进入维护时取消在途发现，使旧服务代次失效并清理所属连接。结束后立即重新发现设备。
+同一序列号短暂消失后重新出现时恢复选择，另一台设备出现时仍由用户选定。
+维护卡片随发现更新当前 ADB 连接，已完成动作以“上次操作”标记并保留原设备和命令详情。
+Loader 请求后等待 USB 确认时显示烧录工具提示，原设备重新上线后收起该提示。
 
 | 动作 | 执行与结果 |
 | --- | --- |
 | Root 与 Remount | 先读取 Android SDK 属性，确认后请求 `root`；在默认 60 秒内针对原设备反复读取 `id -u`，仅 UID 为 0 才执行 `remount`。Root 拒绝或身份未核验不进入挂载步骤。分别记录 Root、身份与挂载结果；Remount 失败或返回不明确显示部分完成。只有明确成功响应才记为命令接受成功，仍不等于所有分区可写 |
 | 重启设备 | 确认后发送 `reboot`，分别显示命令请求、原设备 ADB 离线与重新上线。默认 60 秒内未观察到完整过程则报告等待超时；ADB 在线不证明系统启动完成；客户端自身的错误不计为设备离线证据 |
-| 进入 Loader | 始终显示入口，依据当前设备的只读 BSP 信息判定是否可用，使用固定 `reboot loader`。ADB 离线仅说明失去 ADB，需要在烧录工具或 USB 枚举中确认 Loader；不自动提权或刷写 |
+| 进入 Loader | 始终显示入口，依据只读 BSP 信息和系统重启接口判定是否可用。Android 发送 `adb reboot loader`。支持带参数重启的 Linux 在板端传递 `loader`。ADB 退出后在烧录工具或 USB 枚举中确认 Loader |
 
 动作按钮“Root 与 Remount”“重启设备”“进入 Loader”不加省略号；需选择保存文件的导出按钮保留省略号。
 Loader 在无设备、后台识别中、未知/不支持、同设备任务冲突和维护中分别显示禁用原因。
 只读识别不要求 Agent：读取当前设备树平台兼容项，以及已绑定 `syscon-reboot-mode` 驱动节点的 `mode-loader`。
 当前适配要求 Rockchip 平台、唯一已绑定节点的 `syscon-reboot-mode` 兼容项与大端值 `0x5242c301`；型号名称或离线状态不能代替该依据。
+Linux 还须具备当前 Root 权限，使用 systemd 的 `systemctl --reboot-argument=loader reboot`、
+旧版 systemd 提供的 `reboot loader`，或固件预置的 `rk-reboot loader`。普通 BusyBox `reboot` 无法确认参数支持时禁用入口。
+Loader 文本探测兼容只提供 PTY 的旧版 adbd。Linux 请求只执行一次识别到的固定命令，通过板端文本回执判断命令结果。
+收到请求下发标记后连接先于回执中断时，继续查询原设备的 ADB 状态并保留待确认结果。需要提权时显示当前权限要求。
 缺失、权限失败、输出不完整/超限、多个匹配均不能开放操作。读取限时 5 秒，标准输出限 16 KiB。
 结果只缓存当前设备上下文 30 秒，切换设备或维护结束失效；旧回调不能给新的设备上下文授权。
 实际 Loader 请求前在后台重新核验，支持证据失效则不发送。该依据确认内核请求接口，不能证明当前 Bootloader 已实际进入 Loader。
@@ -60,9 +67,11 @@ Qt 面板处理选择、确认、异步调度和展示，后台任务不访问�
 
 必要验收包括：设备/路径/动作校验、固定设备和任务 ID、单任务及同设备冲突、取消前不执行、
 大于通用输出限额的精确字节导出、原文件保护、权限失败/部分文件、输出回调失败、Root 身份核验、
-Root 与挂载部分完成、重启各阶段、确认期间设备变化、布局切换和活动任务退出；Loader 还需检查无设备/识别中/未知/不支持/冲突、跨设备旧回调、确认取消、请求前证据失效和离线待确认。
+Root 与挂载部分完成、重启各阶段、同序列号回归与不同序列号接入、确认期间设备变化、布局切换和活动任务退出。
+Loader 还需检查无设备、识别中、未知、不支持和冲突，覆盖 Android 与 Linux 的命令选择、跨设备旧回调、确认取消、请求前证据失效、旧版 adbd 的 PTY 换行、板端命令错误和回执前断线。
 假后端、原生模拟 ADB、真实板卡、物理断线和长时结果分别记录在 STATUS，不能互相替代。
 
 官方依据：[ADB 手册](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md)、
-[AOSP Remount / OverlayFS 说明](https://android.googlesource.com/platform/system/core/+/refs/heads/android16-release/fs_mgr/README.overlayfs.md)。
+[AOSP Remount / OverlayFS 说明](https://android.googlesource.com/platform/system/core/+/refs/heads/android16-release/fs_mgr/README.overlayfs.md)、
+[systemctl 重启参数](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#--reboot-argument=)。
 混合成功/重启提示的依据见 [AOSP Remount 实现](https://android.googlesource.com/platform/system/core/+/android16-release/fs_mgr/fs_mgr_remount.cpp)。

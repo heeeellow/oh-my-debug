@@ -4,11 +4,11 @@
 
 namespace testtools {
 
-DeviceScanResult DeviceDiscovery::scanAdbDevices() const
+DeviceScanResult DeviceDiscovery::scanAdbDevices(const std::atomic<bool>& cancel, bool ensureServer) const
 {
     DeviceScanResult result;
     testtools::AdbTransport transport;
-    result.devices = transport.availableDevices(result.error);
+    result.devices = transport.availableDevices(result.error, cancel, ensureServer);
     return result;
 }
 

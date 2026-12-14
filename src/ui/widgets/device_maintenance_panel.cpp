@@ -61,7 +61,7 @@ DeviceMaintenancePanel::DeviceMaintenancePanel(
         return inner;
     };
     auto* logs = card(QStringLiteral("诊断日志"));
-    auto* hint = new QLabel(QStringLiteral("保存当前日志到电脑；Logcat 适用于 Android。"), this);
+    auto* hint = new QLabel(QStringLiteral("Logcat 适用于 Android。"), this);
     hint->setObjectName("mutedLabel");
     hint->setWordWrap(true);
     logs->addWidget(hint);
@@ -92,7 +92,6 @@ DeviceMaintenancePanel::DeviceMaintenancePanel(
     root_ = button(A::RootRemount, "maintenanceRoot");
     reboot_ = button(A::Reboot, "maintenanceReboot");
     loader_ = button(A::Loader, "maintenanceLoader");
-    root_->setToolTip(QStringLiteral("用于 Android 调试系统；先核验 Root 身份，再尝试 Remount"));
     for (auto* value : {root_, reboot_, loader_})
         actions->addWidget(value);
     actions->addStretch();
@@ -100,7 +99,7 @@ DeviceMaintenancePanel::DeviceMaintenancePanel(
     loaderHint_ = new QLabel(this); loaderHint_->setObjectName("maintenanceLoaderHint");
     loaderHint_->setWordWrap(true); loaderHint_->setTextFormat(Qt::PlainText);
     controls->addWidget(loaderHint_);
-    status_ = new QLabel(QStringLiteral("尚未执行诊断或维护"), this);
+    status_ = new QLabel(this);
     status_->setObjectName("maintenanceStatus");
     status_->setTextFormat(Qt::PlainText);
     status_->setWordWrap(true);
@@ -184,13 +183,10 @@ void DeviceMaintenancePanel::start(A action)
         }
         const auto message =
             action == A::RootRemount
-                ? QStringLiteral("将请求 Root，等待原设备恢复后尝试 Remount。可能中断 ADB "
-                                 "连接并改变挂载状态。不会自动关闭校验或重启系统。")
+                ? QStringLiteral("请求 Root 后执行 Remount，ADB 可能短暂断开。")
             : action == A::Loader
-                ? QStringLiteral(
-                      "将请求进入 Loader，当前设备会退出 ADB。需要通过 USB 枚举或实机确认结果。")
-                : QStringLiteral(
-                      "将立即重启该设备，当前连接会中断。停止等待无法撤销已发出的重启命令。");
+                ? QStringLiteral("切换到 Loader 会断开 ADB。")
+                : QStringLiteral("设备将立即重启，ADB 会断开。");
         QMessageBox confirm(
             QMessageBox::Warning,
             actionName(action),
@@ -226,7 +222,8 @@ void DeviceMaintenancePanel::startRequest(testtools::MaintenanceRequest request)
 {
     if (closing_ || qEnvironmentVariableIsSet("TESTTOOLS_OFFLINE"))
         return;
-    if (device_.serial != request.device.serial || device_.state != "device") {
+    if (device_.serial != request.device.serial || device_.state != "device" ||
+        device_.description != request.device.description) {
         emit activityChanged(QStringLiteral("设备上下文已变化，未执行原操作"));
         return;
     }
@@ -254,28 +251,49 @@ void DeviceMaintenancePanel::updateControls()
     const auto conflictHint = QStringLiteral("请先结束该设备的文件任务、设备串口、板卡任务、投屏或服务准备");
     root_->setToolTip(
         blockers.any() ? conflictHint
-                       : QStringLiteral("用于 Android 调试系统；先核验 Root 身份，再尝试 Remount"));
+                       : QStringLiteral("在 Android 上请求 Root 并执行 Remount"));
     reboot_->setToolTip(blockers.any()
                             ? conflictHint
-                            : QStringLiteral("确认后重启当前设备；停止等待不能撤销设备动作"));
+                            : QStringLiteral("重启当前设备"));
     const auto support = service_->loaderSupport(device_);
-    const auto loaderReason = !ready ? (state.active ? QStringLiteral("维护任务进行中，请等待结束") :
-        (closing_ ? QStringLiteral("正在关闭") : QStringLiteral("选择在线设备后识别 Loader 支持情况"))) :
+    const auto loaderReason = !ready ? (state.active ? QStringLiteral("维护任务进行中") :
+        (closing_ ? QStringLiteral("正在关闭") : QStringLiteral("请选择已连接的 ADB 设备"))) :
         blockers.any() ? conflictHint : text(support.reason);
     loader_->setEnabled(ready && !blockers.any() && support.state == testtools::LoaderSupportState::Supported);
     loader_->setToolTip(loaderReason);
-    loaderHint_->setText(QStringLiteral("Loader：") + loaderReason);
+    const bool awaitingLoader = !state.active && state.id && state.request.action == A::Loader &&
+                                state.result.offlineObserved &&
+                                (device_.serial.empty() || (device_.serial == state.request.device.serial &&
+                                                           device_.state != "device"));
+    loaderHint_->setText(awaitingLoader ? QStringLiteral("请在烧录工具中确认 Loader")
+                                       : QStringLiteral("Loader：") + loaderReason);
+    loaderHint_->setVisible(awaitingLoader || (ready && !loader_->isEnabled()));
     cancel_->setVisible(state.active);
     cancel_->setEnabled(state.active && !state.cancelling && !closing_);
     cancel_->setText(state.cancelling                              ? QStringLiteral("正在停止…")
                      : testtools::disruptive(state.request.action) ? QStringLiteral("停止等待")
                                                                    : QStringLiteral("取消导出"));
-    target_->setText(device_.serial.empty()
-                         ? QStringLiteral("未选择设备")
-                         : QStringLiteral("当前设备：%1").arg(text(device_.serial)));
+    if (device_.serial.empty()) {
+        target_->setText(QStringLiteral("未选择 ADB 设备"));
+    } else {
+        auto connection = device_.state == "device" ? QStringLiteral("ADB 已连接")
+                                : device_.state == "unauthorized" ? QStringLiteral("ADB 待授权")
+                                : device_.state == "offline" ? QStringLiteral("ADB 离线")
+                                                             : QStringLiteral("ADB 不可用");
+        if (state.active && state.request.device.serial == device_.serial) {
+            if (state.progress.stage == testtools::MaintenanceStage::WaitingOnline)
+                connection = QStringLiteral("ADB 离线");
+            if (state.progress.stage == testtools::MaintenanceStage::WaitingRoot)
+                connection = QStringLiteral("正在检查 ADB");
+        }
+        target_->setText(QStringLiteral("%1 · %2").arg(text(device_.serial), connection));
+    }
     const auto phase = state.active ? state.progress.message : state.result.message;
+    status_->setVisible(state.id != 0);
     if (state.id) {
-        status_->setText(QStringLiteral("%1 · %2\n%3")
+        const auto format = state.active ? QStringLiteral("%1 · %2\n%3")
+                                         : QStringLiteral("上次操作 · %2 · %1\n%3");
+        status_->setText(format
                              .arg(text(state.request.device.serial),
                                   actionName(state.request.action),
                                   text(phase)));
@@ -294,12 +312,13 @@ void DeviceMaintenancePanel::updateControls()
                                 ? QStringLiteral("日志文件：")
                                 : QStringLiteral("部分日志：")) +
                            QString::fromStdWString(artifact.wstring()));
-    auto details = state.id == 0 ? QStringLiteral("暂无诊断或维护记录")
-                                       : QStringLiteral("目标设备：%1\n动作：%2\n%3")
+    auto details = state.id == 0 ? QString() : QStringLiteral("目标设备：%1\n动作：%2\n%3\n%4")
                                              .arg(text(state.request.device.serial),
                                                   actionName(state.request.action),
+                                                  text(phase),
                                                   text(state.result.detail));
-    details += QStringLiteral("\n\nLoader 支持判定：") + text(support.reason);
+    if (!details.isEmpty()) details += QStringLiteral("\n\n");
+    details += QStringLiteral("Loader：") + text(support.reason);
     if (!support.evidence.empty()) details += "\n" + text(support.evidence);
     if (detail_->toPlainText() != details)
         detail_->setPlainText(details);

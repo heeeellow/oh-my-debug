@@ -184,7 +184,7 @@ Qt、MSVC app-local 运行库与配套工具随包提供，不要求测试人员
 
 先提交并核对目标源码版本，确认完整 Agent Bundle，构建对应桌面 Release，再提供同版本 Qt 源码目录，以收集许可与第三方声明。
 板端代码或部署内容变化时按上一节执行 Agent 矩阵；仅桌面/文档变化可复用已经校验、版本一致的 Bundle。
-脚本按 `VERSION.txt` 收集对应的[版本说明](releases/0.20.0.md)、使用手册、工具箱帮助和第三方说明，并检查便携包内的相对链接。
+脚本按 `VERSION.txt` 收集 `docs/releases/` 中对应版本的说明、使用手册、工具箱帮助和第三方说明，并检查便携包内的相对链接。
 通过 `-VcRuntimeDirectory` 指定 Visual Studio Redist 下的 x64 CRT 目录；必需运行库缺失、架构错误或版本过旧时停止打包。
 采用 [Microsoft app-local 部署](https://learn.microsoft.com/cpp/windows/choosing-a-deployment-method)；不安装运行库或修改系统环境。
 

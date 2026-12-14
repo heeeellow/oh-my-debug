@@ -38,6 +38,20 @@ int wmain(int argc, wchar_t** argv)
             trace << arg << '\t';
         trace << '\n';
     }
+    if (args == std::vector<std::string>{"start-server"}) {
+        if (scene == "discovery-server-error") {
+            std::cerr << "fixture: cannot bind ADB server\n";
+            return 1;
+        }
+        if (scene == "discovery-slow-start") std::this_thread::sleep_for(std::chrono::milliseconds(5200));
+        std::ofstream(root / "server-ready.txt") << "ready";
+        return 0;
+    }
+    if (args == std::vector<std::string>{"devices", "-l"}) {
+        if (!std::filesystem::exists(root / "server-ready.txt")) return 1;
+        std::cout << "List of devices attached\ndevice-A\tdevice model:Fixture transport_id:1\n";
+        return 0;
+    }
     if (args.size() < 3 || args[0] != "-s" || args[1] != "device-A") {
         std::cerr << "wrong target";
         return 91;
@@ -67,6 +81,10 @@ int wmain(int argc, wchar_t** argv)
         return 0;
     }
     if (command == "reboot") {
+        if (scene == "reboot-service-failed") {
+            std::cout << "reboot (reboot,loader) failed\n";
+            return 0;
+        }
         std::ofstream(root / "polls.txt") << 0;
         return 0;
     }
@@ -92,12 +110,48 @@ int wmain(int argc, wchar_t** argv)
         std::cout << "device\n";
         return 0;
     }
+    const bool legacyLinux = scene.rfind("loader-linux-legacy", 0) == 0;
+    if (command == "shell" && args.size() == 4 && args[3].rfind("echo OMD_LOADER_V2", 0) == 0) {
+        if (scene == "loader-denied") { std::cerr << "Permission denied"; return 1; }
+        const auto method = scene == "loader-linux-systemctl" ? "LINUX_SYSTEMCTL"
+                          : legacyLinux ? "LINUX_REBOOT"
+                          : scene == "loader-linux-rk" ? "LINUX_RK_REBOOT"
+                          : scene == "loader-linux-unsupported" ? "LINUX_UNSUPPORTED"
+                          : "ANDROID_ADB";
+        const auto newline = legacyLinux ? "\r\r\n" : "\n";
+        for (const auto* line : {"OMD_LOADER_V2", method, "PLATFORM", "rockchip,rk3568", "ENDPLATFORM"})
+            std::cout << line << newline;
+        if (scene != "loader-unknown") {
+            for (const auto* line : {"NODE", "syscon-reboot-mode", "MAGIC", " 52 42 c3 01", "ENDNODE"})
+                std::cout << line << newline;
+        }
+        std::cout << "END" << newline;
+        return 0;
+    }
+    if (command == "shell" && args.size() == 4 && args[3].rfind("printf 'OMD_LOADER_DISPATCH", 0) == 0 &&
+        scene.rfind("loader-linux-", 0) == 0) {
+        if (scene == "loader-linux-legacy-unreachable") {
+            std::cerr << "error: closed\n";
+            return 1;
+        }
+        const auto newline = legacyLinux ? "\r\r\n" : "\n";
+        std::cout << "OMD_LOADER_DISPATCH" << newline;
+        if (scene == "loader-linux-legacy-denied") {
+            std::cout << "Permission denied" << newline << "OMD_LOADER_EXIT=1" << newline;
+            return 0;
+        }
+        std::ofstream(root / "polls.txt") << 0;
+        if (scene == "loader-linux-legacy-disconnect") {
+            std::cerr << "error: closed\n";
+            return 1;
+        }
+        std::cout << "OMD_LOADER_EXIT=0" << newline;
+        return 0;
+    }
     if (command == "shell" && args.size() == 5 && args[3] == "-T") {
-        if (args[4].find("echo OMD_LOADER_V1") == 0) {
-            if (scene == "loader-denied") { std::cerr << "Permission denied"; return 1; }
-            std::cout << "OMD_LOADER_V1\nPLATFORM\nrockchip,rk3568\nENDPLATFORM\n";
-            if (scene != "loader-unknown") std::cout << "NODE\nsyscon-reboot-mode\nMAGIC\n 52 42 c3 01\nENDNODE\n";
-            std::cout << "END\n"; return 0;
+        if (legacyLinux) {
+            std::cerr << "error: device only supports allocating a pty\n";
+            return 1;
         }
         if (args[4] == "getprop ro.build.version.sdk") {
             if (scene != "linux")

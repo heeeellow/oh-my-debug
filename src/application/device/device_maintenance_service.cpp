@@ -19,7 +19,7 @@ LoaderSupport DeviceMaintenanceService::loaderSupport(const AdbDevice& device) c
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (device.serial.empty() || device.state != "device")
-        return {LoaderSupportState::Unavailable, "选择在线设备后识别 Loader 支持情况", {}};
+        return {LoaderSupportState::Unavailable, "请选择已连接的 ADB 设备", {}};
     if (!sameTarget(device, loaderTarget_)) return {};
     if (loaderSupport_.state != LoaderSupportState::Checking &&
         std::chrono::steady_clock::now() - probeTime_ > std::chrono::seconds(30)) return {};
@@ -45,7 +45,7 @@ LoaderProbe DeviceMaintenanceService::prepareLoaderProbe()
         loaderSupport_.state == LoaderSupportState::Checking ||
         std::chrono::steady_clock::now() - probeTime_ < std::chrono::seconds(30)) return {};
     loaderProbe_ = {++probeSequence_, loaderTarget_, std::make_shared<std::atomic<bool>>(false)};
-    loaderSupport_ = {LoaderSupportState::Checking, "正在识别 Loader 支持情况…", {}}; probeExecuting_ = false;
+    loaderSupport_ = {LoaderSupportState::Checking, "正在识别…", {}}; probeExecuting_ = false;
     return loaderProbe_;
 }
 void DeviceMaintenanceService::executeLoaderProbe(const LoaderProbe& probe)

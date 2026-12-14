@@ -21,7 +21,9 @@ public:
     explicit AdbTransport(std::string adbProgram = {});
     ~AdbTransport() override;
 
-    std::vector<AdbDevice> availableDevices(std::string &error) const;
+    std::vector<AdbDevice> availableDevices(std::string &error,
+                                            const std::atomic<bool> &cancel,
+                                            bool ensureServer) const;
     std::vector<std::string> availableRemotePorts(const std::string &serial, std::string &error) const;
     CommandResult runCommand(const std::string &serial,
                              const std::vector<std::string> &arguments,
